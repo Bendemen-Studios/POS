@@ -284,11 +284,8 @@ final class BDMPOS_Core_REST {
 				return $replay;
 			}
 			if ( is_array( $stored ) && isset( $stored['status'] ) && 'processing' === $stored['status'] ) {
-				$created = isset( $stored['created_at'] ) ? (int) $stored['created_at'] : 0;
-				if ( $created > 0 && ( time() - $created ) < 90 ) {
-					return new WP_Error( 'bdmpos_core_request_processing', 'This request ID is already being processed or had an uncertain result. Do not retry with a new request ID.', array( 'status' => 409 ) );
-				}
-				delete_option( $idempotency_option );
+				// A lost response is not proof that the order was never created.
+				return new WP_Error( 'bdmpos_core_request_processing', 'This request ID is already being processed or had an uncertain result. Verify the order before retrying.', array( 'status' => 409 ) );
 			}
 		}
 		$service_users = get_users( array( 'role' => 'administrator', 'fields' => 'ID', 'number' => 20 ) );
@@ -311,15 +308,7 @@ final class BDMPOS_Core_REST {
 				$replay->header( 'X-BDM-POS-Idempotent-Replay', 'true' );
 				return $replay;
 			}
-			$created = is_array( $stored ) && isset( $stored['created_at'] ) ? (int) $stored['created_at'] : 0;
-			if ( $created > 0 && ( time() - $created ) >= 90 ) {
-				delete_option( $idempotency_option );
-				if ( ! add_option( $idempotency_option, array( 'status' => 'processing', 'created_at' => time() ), '', false ) ) {
-					return new WP_Error( 'bdmpos_core_request_processing', 'This request ID is already being processed or had an uncertain result. Do not retry with a new request ID.', array( 'status' => 409 ) );
-				}
-			} else {
-				return new WP_Error( 'bdmpos_core_request_processing', 'This request ID is already being processed or had an uncertain result. Do not retry with a new request ID.', array( 'status' => 409 ) );
-			}
+			return new WP_Error( 'bdmpos_core_request_processing', 'This request ID is already being processed or had an uncertain result. Verify the order before retrying.', array( 'status' => 409 ) );
 		}
 		$previous_user_id = get_current_user_id();
 		try {
@@ -327,10 +316,9 @@ final class BDMPOS_Core_REST {
 			$internal = new WP_REST_Request( $method, '/wc/v3' . $path );
 			$internal->set_query_params( $params );
 			if ( in_array( $method, array( 'POST', 'PUT', 'PATCH' ), true ) ) {
-				$internal->set_body_params( $body );
 				$internal->set_header( 'Content-Type', 'application/json' );
-            $internal->set_body( wp_json_encode(  $body  ) );
-				$internal->set_header( 'content-type', 'application/json' );
+				$internal->set_body( wp_json_encode( $body ) );
+				$internal->set_body_params( $body );
 			}
 			$response = rest_do_request( $internal );
 			if ( is_wp_error( $response ) ) {
@@ -617,12 +605,27 @@ final class BDMPOS_Core_REST {
 		}
 
 		try {
-			$query = wc_get_customers( array_merge( $args, array( 'paginate' => true ) ) );
-			$customers = is_object( $query ) && isset( $query->customers ) ? $query->customers : array();
-			$total = is_object( $query ) && isset( $query->total ) ? (int) $query->total : count( $customers );
+			// WordPress has no universally available wc_get_customers() helper.
+			// Use a paginated user query, then WooCommerce for customer fields.
+			$user_args = array(
+				'role' => 'customer',
+				'number' => $per_page,
+				'paged' => $page,
+				'orderby' => 'ID',
+				'order' => 'DESC',
+				'fields' => 'ID',
+				'count_total' => true,
+			);
+			if ( '' !== $search ) {
+				$user_args['search'] = '*' . $search . '*';
+				$user_args['search_columns'] = array( 'user_login', 'user_email', 'display_name' );
+			}
+			$query = new WP_User_Query( $user_args );
+			$total = (int) $query->get_total();
 			$items = array();
-			foreach ( $customers as $customer ) {
-				if ( $customer instanceof WC_Customer ) {
+			foreach ( $query->get_results() as $customer_id ) {
+				$customer = new WC_Customer( (int) $customer_id );
+				if ( $customer->get_id() ) {
 					$items[] = $this->serialize_customer( $customer );
 				}
 			}
