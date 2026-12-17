@@ -1,3 +1,4 @@
+import PosNotice from '../components/PosNotice';
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/router';
 import ConnectionStatus from '../components/ConnectionStatus';
@@ -238,7 +239,7 @@ export default function LoginPage() {
           <p className="text-xs text-gray-500 mt-1 uppercase font-semibold">Meld je aan om het kassasysteem te openen</p>
           <div className="mt-3"><ConnectionStatus /></div>
         </div>
-        {error && <div className="bg-red-100 border-l-4 border-red-600 text-red-700 p-3 rounded text-xs mb-4 font-semibold">{error}</div>}
+        {error && <PosNotice type="error" className="mb-4">{error}</PosNotice>}
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label className="block text-xs font-bold text-gray-700 uppercase mb-1">Gebruikersnaam</label>
