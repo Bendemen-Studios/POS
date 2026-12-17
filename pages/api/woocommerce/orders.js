@@ -43,7 +43,7 @@ export default async function handler(req, res) {
         read_only: true
       };
       };
-      return res.status(200).json(req.query.overview === '1' ? await cachedOrderPage(query, load) : await load());
+      return res.status(200).json(req.query.overview === '1' ? await cachedOrderPage(query, load, false) : await load());
     } catch (error) {
       console.error('[ORDERS API]: BDM POS Core read failed:', error.message);
       return res.status(503).json({
