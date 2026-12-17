@@ -431,11 +431,11 @@ export default function AdminDashboard() {
     }
   };
 
-  const fetchOrders = async () => {
+  const fetchOrders = async (background = false) => {
+    if (orderInFlight.current) return null;
     const requestId = ++orderRequest.current;
     orderInFlight.current = true;
-    setOrdersLoading(true);
-    setOrdersError('');
+    if (background !== true) setOrdersLoading(true);
     try {
       const res = await fetch('/api/woocommerce/orders?overview=1&page=' + currentPage + '&source=' + orderSource + '&per_page=' + ordersPerPage + '&_refresh=' + Date.now(), { cache: 'no-store' });
       const responseText = await res.text();
@@ -453,7 +453,7 @@ export default function AdminDashboard() {
         setOrdersError('Bestellingen worden opgehaald via WordPress. Even geduld...');
         return null;
       }
-      if (data.stale) setOrdersError(data.refreshing ? 'Opgeslagen bestellingen worden op de achtergrond vernieuwd.' : 'Opgeslagen bestellingen worden getoond; verversen volgt.');
+      setOrdersError(data.stale ? 'Opgeslagen bestellingen worden op de achtergrond vernieuwd.' : '');
       setOrders(data.orders);
       setOrderTotal(data.has_more ? null : Number(data.total ?? data.orders.length));
       setOrderTotalPages(Math.max(1, Number(data.total_pages) || 1));
@@ -474,6 +474,7 @@ export default function AdminDashboard() {
   // Refresh when the orders tab is opened and keep it current while visible.
   useEffect(() => {
     if (activeTab !== 'orders') return;
+    orderInFlight.current = false;
     const cached = orderPageCache.current.get(orderSource + ':' + currentPage);
     if (cached) {
       setOrders(cached.orders);
@@ -488,8 +489,8 @@ export default function AdminDashboard() {
       setOrderTotalPages(1);
     }
     if (!cached || Date.now() - cached.at >= 30000) fetchOrders();
-    const refreshTimer = setInterval(() => { if (!orderInFlight.current) fetchOrders(); }, 5000);
-    return () => { clearInterval(refreshTimer); orderRequest.current++; };
+    const refreshTimer = setInterval(() => { if (!orderInFlight.current && !document.hidden) fetchOrders(true); }, 10000);
+    return () => { clearInterval(refreshTimer); orderRequest.current++; orderInFlight.current = false; };
   }, [activeTab, currentPage, orderSource]);
 
   const handleUpdateOrderStatus = async (id, newStatus) => {
@@ -1071,9 +1072,9 @@ export default function AdminDashboard() {
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
                   <div>
                     <h3 className="text-sm sm:text-md font-bold">📦 Live Bestellingen ({orderTotal ?? `${orders.length} op deze pagina`})</h3>
-                    <p className="text-xs text-gray-500">Automatische verversing elke minuut.</p>
+                    <p className="text-xs text-gray-500">Automatische verversing op de achtergrond.</p>
                   </div>
-                  <button onClick={fetchOrders} disabled={ordersLoading} className="bg-black disabled:opacity-50 text-white px-3 py-2 rounded text-xs font-bold">{ordersLoading ? 'LADEN...' : '↻ BESTELLINGEN VERVERSEN'}</button>
+                  <button onClick={() => fetchOrders()} disabled={ordersLoading} className="bg-black disabled:opacity-50 text-white px-3 py-2 rounded text-xs font-bold">{ordersLoading ? 'LADEN...' : '↻ BESTELLINGEN VERVERSEN'}</button>
                 </div>
                 <div className="flex gap-2 mb-4">{[['pos','POS'],['online','Online'],['all','Alles']].map(([value,label]) => <button key={value} type="button" aria-pressed={orderSource === value} onClick={() => { if (value !== orderSource) { orderRequest.current++; setOrders([]); setOrderTotal(null); setOrderTotalPages(1); setCurrentPage(1); setOrderSource(value); } }} className={'rounded px-4 py-2 text-sm font-bold ' + (orderSource === value ? 'bg-red-600 text-white' : 'bg-gray-100')}>{label}</button>)}</div>
                 {ordersError && <p className="mb-3 rounded border border-red-200 bg-red-50 p-3 text-xs text-red-700">{ordersError}</p>}
@@ -1106,9 +1107,9 @@ export default function AdminDashboard() {
                   </table>
                 </div>
                 <div className="flex items-center justify-between gap-2 text-xs">
-                  <button type="button" disabled={ordersLoading || currentPage <= 1} onClick={() => setCurrentPage(p => p - 1)} className="border rounded px-3 py-2 disabled:opacity-40">Vorige</button>
+                  <button type="button" disabled={currentPage <= 1} onClick={() => setCurrentPage(p => p - 1)} className="border rounded px-3 py-2 disabled:opacity-40">Vorige</button>
                   <span>Pagina {currentPage}{orderTotal !== null ? ` van ${orderTotalPages}` : ''}</span>
-                  <button type="button" disabled={ordersLoading || currentPage >= orderTotalPages} onClick={() => setCurrentPage(p => p + 1)} className="border rounded px-3 py-2 disabled:opacity-40">Volgende</button>
+                  <button type="button" disabled={currentPage >= orderTotalPages} onClick={() => setCurrentPage(p => p + 1)} className="border rounded px-3 py-2 disabled:opacity-40">Volgende</button>
                 </div>
               </div>
             )}
