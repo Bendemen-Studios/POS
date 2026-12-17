@@ -1,4 +1,5 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
+import PosNotice, { PosToast } from '../components/PosNotice';
 import axios from 'axios';
 
 export default function PickupDashboard() {
@@ -14,6 +15,8 @@ export default function PickupDashboard() {
   const [selectedStore, setSelectedStore] = useState(null);
   const [isSyncing, setIsSyncing] = useState(false);
   const [lastSyncError, setLastSyncError] = useState('');
+  const [notice, setNotice] = useState(null);
+  const dismissNotice = useCallback(() => setNotice(null), []);
   const syncInFlight = useRef(null);
   const effectCallbacks = useRef({});
 
@@ -107,7 +110,9 @@ export default function PickupDashboard() {
     localStorage.setItem('pos_cached_pickup_orders_' + String(selectedStore?.id || selectedStore?.store_id || 1), JSON.stringify(updatedOrders));
 
     try {
-      await axios.put('/api/woocommerce/pickup-order', { order_id: orderId, status: 'completed' });
+      const response = await axios.put('/api/woocommerce/pickup-order', { order_id: orderId, status: 'completed' });
+      if (!response.data?.success) throw new Error('Afhaalactie niet bevestigd');
+      setNotice({type:'success',message:`Bestelling #${orderId} is afgerond.`});
     } catch (err) {
       console.warn('Server niet bereikbaar. Actie opgeslagen in offline wachtrij.');
       
@@ -115,7 +120,7 @@ export default function PickupDashboard() {
       if (!queue.some(action => String(action.orderId) === String(orderId))) queue.push({ orderId, status: 'completed', timestamp: new Date().toISOString() });
       localStorage.setItem('pos_offline_pickup_actions', JSON.stringify(queue));
       
-      alert('⚠️ Geen verbinding met de server. De statuswijziging is lokaal opgeslagen en wordt gesynchroniseerd zodra er internet is.');
+      setNotice({type:'warning',message:'Serverbevestiging ontbreekt. De statuswijziging is lokaal opgeslagen en wordt later gesynchroniseerd.'});
     }
   };
 
@@ -126,8 +131,9 @@ export default function PickupDashboard() {
 
   return (
     <div className="p-4 sm:p-6 bg-gray-100 min-h-screen">
+      <PosToast notice={notice} onDismiss={dismissNotice} />
       <div className="flex justify-between items-center mb-4">
-        <div><h1 className="text-lg sm:text-xl font-bold">📦 Afhaalbalie: {selectedStore?.store_name || selectedStore?.name || 'Alle'}</h1>{lastSyncError && <p className="text-[10px] text-orange-600 mt-1">{lastSyncError}</p>}</div>
+        <div><h1 className="text-lg sm:text-xl font-bold">📦 Afhaalbalie: {selectedStore?.store_name || selectedStore?.name || 'Alle'}</h1>{lastSyncError && <PosNotice type="warning" className="mt-1">{lastSyncError}</PosNotice>}</div>
         <button 
           onClick={fetchPickupOrders} 
           className="bg-black text-white px-3 py-1.5 rounded text-xs font-bold hover:bg-gray-800"
