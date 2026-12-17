@@ -1052,7 +1052,7 @@ export default function AdminDashboard() {
               </div>
             )}
 
-            {correctingOrderId !== null && <OrderCorrection key={correctingOrderId} orderId={correctingOrderId} products={allCatalogProducts.length ? allCatalogProducts : products} onClose={() => setCorrectingOrderId(null)} onSaved={() => { setCorrectingOrderId(null); fetchOrders(); }} />}
+            {correctingOrderId !== null && <OrderCorrection key={correctingOrderId} orderId={correctingOrderId} products={allCatalogProducts.length ? allCatalogProducts : products} onClose={() => setCorrectingOrderId(null)} onSaved={(updated) => { setCorrectingOrderId(null); if (!updated) { fetchOrders(); return; } orderRequest.current++; orderInFlight.current = false; setOrdersLoading(false); setOrders(current => current.map(o => Number(o.id) === Number(updated.id) ? { ...o, total: updated.total, status: updated.status } : o)); }} />}
             {activeTab === 'orders' && (
               <div className="bg-white rounded-lg shadow p-4 sm:p-6">
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
