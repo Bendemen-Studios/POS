@@ -21,7 +21,7 @@ async function ensureTable() {
       INDEX idx_status_created (status, created_at),
       INDEX idx_status_claimed (status, claimed_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-  `).catch(error => { tableReady = null; throw error; });
+  `).then(() => db.query(`CREATE TABLE IF NOT EXISTS pos_core_worker_heartbeat (lane VARCHAR(10) PRIMARY KEY,last_seen TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB`)).catch(error => { tableReady = null; throw error; });
   await tableReady;
 }
 
@@ -51,6 +51,7 @@ async function claimCommands(lane = 'legacy') {
     acquired = Number(locks[0]?.acquired) === 1;
     if (!acquired) return [];
     await connection.beginTransaction();
+    if (lane !== 'legacy') await connection.execute('INSERT INTO pos_core_worker_heartbeat(lane,last_seen) VALUES (?,CURRENT_TIMESTAMP()) ON DUPLICATE KEY UPDATE last_seen=CURRENT_TIMESTAMP()',[lane]);
     await connection.query(
       "UPDATE pos_core_commands SET status=IF(attempts>=5,'failed','pending'), last_error=IF(attempts>=5,'Read lease expired after maximum attempts',last_error), claimed_at=NULL WHERE status='processing' AND claimed_at<DATE_SUB(CURRENT_TIMESTAMP(),INTERVAL 5 MINUTE) AND " + read
     );
@@ -65,9 +66,17 @@ async function claimCommands(lane = 'legacy') {
     // The VPS executors handle Core REST requests only. Legacy actions continue
     // through WordPress, and never overlap an in-flight write.
     const writesAllowed = !active.length && lane !== 'read';
-    const filter = lane === 'read' ? ' AND '+read :
+    let filter = lane === 'read' ? ' AND '+read :
       lane === 'write' ? (writesAllowed ? " AND action='core.request' AND NOT "+read : ' AND 1=0') :
       (writesAllowed ? '' : ' AND '+read);
+    if(lane === 'legacy') {
+      // Prefer live VPS executors. If they stop polling, WordPress takes over
+      // automatically. Legacy stock.set/order.complete always stay in WP.
+      const [live] = await connection.query("SELECT lane FROM pos_core_worker_heartbeat WHERE last_seen>=DATE_SUB(CURRENT_TIMESTAMP(),INTERVAL 25 SECOND)");
+      const lanes = new Set(live.map(row=>row.lane));
+      if(lanes.has('read')) filter += ' AND NOT '+read;
+      if(lanes.has('write')) filter += " AND (action<>'core.request' OR "+read+")";
+    }
     const [candidates] = await connection.query(
       "SELECT id,command_id,action,payload,attempts,CASE WHEN NOT "+read+" THEN 0 WHEN "+bulk+" THEN 2 ELSE 1 END AS priority FROM pos_core_commands WHERE status='pending' AND attempts<5"+filter+" ORDER BY priority,id ASC LIMIT "+(lane==='legacy'?5:1)+" FOR UPDATE"
     );
@@ -103,7 +112,7 @@ export default async function handler(req, res) {
   // A probe only validates the shared secret and endpoint availability.
   // Keep it ahead of ensureTable() so diagnostics never run DDL or touch queue data.
   if (req.method === 'GET' && action === 'probe') {
-    return res.status(200).json({ success: true, authenticated: true, endpoint: 'reachable', destructive: false });
+    return res.status(200).json({ success: true, authenticated: true, endpoint: 'reachable', destructive: false, worker_lanes: 1 });
   }
 
   try {
