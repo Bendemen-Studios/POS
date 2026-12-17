@@ -36,7 +36,54 @@ if (( AVAILABLE_KB < NEEDED_KB )); then
 fi
 echo "Controleer lokale wachtrij en rechtstreekse WordPress-verbinding..."
 sudo -u "$PM2_USER" -H env NODE_ENV=production BDMPOS_WORKER_LANE=read node scripts/core-vps-worker.cjs --check
+# PM2 versions differ in their handling of .cjs ecosystem filenames.
+# Materialize the exported configuration as JSON, with absolute script paths.
+CONFIG="$(mktemp --suffix=.json /tmp/bdmpos-workers.XXXXXXXX)"
+trap 'rm -f -- "$CONFIG"' EXIT
+BDMPOS_VPS_WORKERS="$COUNT" node -e '
+  const path = require("node:path");
+  const config = require(process.argv[1]);
+  for (const app of config.apps) app.script = path.resolve(app.cwd, app.script);
+  process.stdout.write(JSON.stringify(config));
+' "$ROOT/ecosystem.core-workers.cjs" > "$CONFIG"
+chown "$PM2_USER" "$CONFIG"
+chmod 600 "$CONFIG"
+
+# Older versions could register the configuration itself as an application.
+# Delete only that exact script, not other PM2 applications or real workers.
+MISLAUNCHED="$(run_pm2 jlist | node -e '
+  const target=process.argv[1];let s="";
+  process.stdin.on("data",c=>s+=c);
+  process.stdin.on("end",()=>{
+    for(const p of JSON.parse(s)) if(p.pm2_env?.pm_exec_path===target && !/^bdmpos-core-(write|read-[0-9]+)$/.test(p.name)) {
+      if(Number.isInteger(p.pm_id)) console.log(p.pm_id);
+    }
+  });
+' "$ROOT/ecosystem.core-workers.cjs")"
+if [[ -n "$MISLAUNCHED" ]]; then
+  while IFS= read -r process_id; do
+    echo "Verwijder verkeerd gestart configuratieproces (PM2-id $process_id)."
+    run_pm2 delete "$process_id"
+  done <<< "$MISLAUNCHED"
+fi
 echo "Start $COUNT workers: 1 schrijfworker en $((COUNT-1)) leesworkers."
-run_pm2 start ecosystem.core-workers.cjs
+run_pm2 start "$CONFIG"
+
+# Do not report success or persist a wrongly registered or incomplete pool.
+run_pm2 jlist | node -e '
+  const expected = require(process.argv[1]).apps;
+  let s="";
+  process.stdin.on("data",c=>s+=c);
+  process.stdin.on("end",()=>{
+    const processes=JSON.parse(s);
+    for(const app of expected) {
+      const matches=processes.filter(p=>p.name===app.name && p.pm2_env?.pm_exec_path===app.script);
+      if(matches.length!==1 || matches[0].pm2_env?.status!=="online") {
+        console.error("Worker niet correct online: "+app.name);
+        process.exitCode=1;
+      }
+    }
+  });
+' "$CONFIG"
 run_pm2 save
 run_pm2 status
