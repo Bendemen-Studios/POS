@@ -1,4 +1,5 @@
 import { createHash } from 'crypto';
+import db from '../../../lib/db';
 import { claimOrder, completeOrder, releaseOrder } from '../../../lib/orderIdempotency';
 import { redeemCustomerPoints } from '../../../lib/customerPoints';
 import { requireSession, requireStoreAccess } from '../../../lib/session';
@@ -120,6 +121,19 @@ export default async function handler(req, res) {
   if (!session) return;
 
   if (!requireStoreAccess(req, res, (req.body || {}).storeId || 1)) return;
+  // A stale browser must not bypass the new durable recovery workflow for a
+  // sale that has already been registered centrally (including manual edits).
+  try {
+    const [rows]=await db.execute('SELECT status,store_id,woo_order_id,last_error FROM pos_paid_sales WHERE client_order_id=? LIMIT 1',[getClientOrderId(req)]);
+    const sale=rows[0];
+    if(sale) {
+      if(String(sale.store_id)!==String(req.body?.storeId||1))return res.status(403).json({success:false,error:'Dit bestel-ID hoort bij een ander filiaal.'});
+      if(sale.status==='complete'&&sale.woo_order_id)return res.status(200).json({success:true,idempotent:true,order:{id:Number(sale.woo_order_id),status:'completed'}});
+      return res.status(409).json({success:false,retryable:true,processing:sale.status!=='review',error:sale.status==='review'?'Deze verkoop vereist controle in Admin → Bestelherstel. Betaal niet opnieuw.':'Deze betaalde verkoop wordt al op de POS-server verwerkt.'});
+    }
+  } catch(e) {
+    if(e.code!=='ER_NO_SUCH_TABLE')return res.status(503).json({success:false,retryable:true,error:'Betaalregistratie kon nog niet worden gecontroleerd. Gebruik hetzelfde bestel-ID.'});
+  }
   return executeAuthorizedCheckout(req, res);
 }
 
