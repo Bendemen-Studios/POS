@@ -2,7 +2,9 @@ import { useState, useEffect, useRef } from 'react';
 
 const endpoint = '/api/woocommerce/order-correction';
 
-export default function OrderCorrection({ orderId, onClose, onSaved }) {
+export default function OrderCorrection({ orderId, products = [], onClose, onSaved }) {
+  const [search, setSearch] = useState('');
+  const [target, setTarget] = useState(null);
   const [order, setOrder] = useState(null);
   const [lines, setLines] = useState([]);
   const [fees, setFees] = useState([]);
@@ -35,6 +37,17 @@ export default function OrderCorrection({ orderId, onClose, onSaved }) {
     return () => { active = false; };
   }, [orderId]);
 
+  const choices = products.flatMap(p => p.type === 'variable'
+    ? (p.variations_data || p.variations || []).filter(v => v && typeof v === 'object').map(v => ({ ...v, product_id: p.id, variation_id: v.id, name: p.name + ' — ' + (v.attributes || []).map(a => a.option).join(' / ') }))
+    : p.type === 'simple' || !p.type ? [{ ...p, product_id: p.id, variation_id: 0 }] : []);
+  const matches = choices.filter(p => [p.name, p.sku, p.barcode, p.global_unique_id].some(v => String(v || '').toLowerCase().includes(search.trim().toLowerCase()))).slice(0, 40);
+  function selectProduct(p) {
+    const key = 'new-' + nextRow.current++;
+    const row = { id: 0, key, name: p.name, product_id: String(p.product_id), variation_id: String(p.variation_id), quantity: '1', total: '0.00' };
+    setLines(current => target === -1 ? [...current, row] : current.map((line, i) => i === target ? { ...row, quantity: line.quantity } : line));
+    setTarget(null); setSearch('');
+  }
+
   function change(index, field, value) {
     setLines(current => current.map((line, i) => i === index ? { ...line, [field]: value } : line));
   }
@@ -64,7 +77,7 @@ export default function OrderCorrection({ orderId, onClose, onSaved }) {
   }
 
   return <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-3" role="dialog" aria-modal="true" aria-label="Bestelling corrigeren">
-    <div className="bg-white rounded-lg shadow-xl w-full max-w-3xl max-h-[90vh] overflow-y-auto p-4 sm:p-6">
+    <div className="bg-white rounded-lg shadow-xl w-full max-w-3xl max-h-[85dvh] overflow-y-auto min-w-0 p-4 sm:p-6">
       <div className="flex items-center justify-between gap-3 mb-4">
         <h2 className="text-lg font-bold">Bestelling #{order?.number || orderId} bewerken</h2>
         <button type="button" disabled={busy} onClick={onClose} className="border rounded px-3 py-1 text-sm">Sluiten</button>
@@ -88,14 +101,20 @@ export default function OrderCorrection({ orderId, onClose, onSaved }) {
               <strong className="text-sm">{line.name || 'Nieuw artikel'}</strong>
               <button type="button" onClick={() => setLines(current => current.filter((_, i) => i !== index))} className="text-red-700 text-sm">Verwijderen</button>
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-              <label>Product-ID<input required type="number" min="1" step="1" value={line.product_id} onChange={e => change(index, 'product_id', e.target.value)} className="block border rounded p-2 w-full" /></label>
-              <label>Variatie-ID (0 = geen)<input required type="number" min="0" step="1" value={line.variation_id} onChange={e => change(index, 'variation_id', e.target.value)} className="block border rounded p-2 w-full" /></label>
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <button type="button" className="col-span-2 border rounded p-2 text-left" onClick={() => { setTarget(index); setSearch(''); }}>Product vervangen</button>
               <label>Aantal<input required type="number" min="1" max="10000" step="1" value={line.quantity} onChange={e => change(index, 'quantity', e.target.value)} className="block border rounded p-2 w-full" /></label>
               <label>Regelbedrag excl. btw<input required inputMode="decimal" pattern="[0-9]+([.,][0-9]{1,2})?" value={line.total} onChange={e => change(index, 'total', e.target.value)} className="block border rounded p-2 w-full read-only:bg-gray-100" /></label>
             </div>
           </div>)}
-          <button type="button" onClick={() => { const key = 'new-' + nextRow.current++; setLines(current => [...current, { id: 0, key, name: '', product_id: '', variation_id: '0', quantity: '1', total: '0.00' }]); }} className="border rounded px-3 py-2 text-sm">+ Artikel toevoegen</button>
+          <button type="button" onClick={() => { setTarget(-1); setSearch(''); }} className="border rounded px-3 py-2 text-sm">+ Artikel zoeken en toevoegen</button>
+          {target !== null && <div className="border rounded p-3 space-y-2">
+            <label className="block text-sm font-bold">Zoek in POS-catalogus<input autoFocus value={search} onChange={e => setSearch(e.target.value)} placeholder="Naam, SKU of barcode" className="block border rounded p-2 w-full" /></label>
+            <button type="button" onClick={() => setTarget(null)} className="text-sm underline">Annuleren</button>
+            <div className="max-h-56 overflow-y-auto divide-y">{matches.map(p => <button key={p.product_id + ':' + p.variation_id} type="button" onClick={() => selectProduct(p)} className="block w-full text-left p-2 hover:bg-gray-100">{p.name} {p.sku ? ' (' + p.sku + ')' : ''}</button>)}</div>
+            {!matches.length && <p className="text-sm">Geen producten gevonden. Synchroniseer zo nodig de catalogus via Voorraad & Variaties.</p>}
+            <p className="text-xs">Vul na selectie het juiste historische regelbedrag excl. btw in.</p>
+          </div>}
           <h3 className="font-bold text-sm">Toeslagen, eigen artikelen en kortingen</h3>
           {fees.map((fee, index) => <div key={fee.id || fee.key} className="flex flex-wrap gap-2 items-end text-xs">
             <label className="flex-1">Omschrijving<input required maxLength={200} value={fee.name} onChange={e => setFees(current => current.map((f, i) => i === index ? { ...f, name: e.target.value } : f))} className="block border rounded p-2 w-full" /></label>
@@ -108,7 +127,7 @@ export default function OrderCorrection({ orderId, onClose, onSaved }) {
           <p className="text-sm">Puntenkorting: €{(Number(redeemed || 0) * 0.05).toFixed(2)}. Het definitieve totaal en verdiende punten worden bij opslaan op de server berekend.</p>
           <label className="block text-sm font-bold">Reden van correctie<textarea required maxLength={500} value={reason} onChange={e => setReason(e.target.value)} className="block w-full border rounded p-2 mt-1 font-normal" placeholder="Bijvoorbeeld: verkeerd artikel aangeslagen" /></label>
         </fieldset>
-        <button disabled={busy || !reason.trim()} type="submit" className="bg-red-600 disabled:opacity-50 text-white rounded px-4 py-2 font-bold text-sm">{busy ? 'Opslaan via Core...' : uncertain ? 'Dezelfde correctie opnieuw proberen' : 'Correctie opslaan'}</button>
+        <button disabled={busy || target !== null || !reason.trim()} type="submit" className="bg-red-600 disabled:opacity-50 text-white rounded px-4 py-2 font-bold text-sm">{busy ? 'Opslaan via Core...' : uncertain ? 'Dezelfde correctie opnieuw proberen' : 'Correctie opslaan'}</button>
       </form>}
     </div>
   </div>;
