@@ -344,14 +344,14 @@ export default function POSHome() {
       if (requireFresh) params.set('refresh', '1');
       const res = await fetchWithServerCheck('/api/woocommerce/products?' + params.toString(), {}, requireFresh ? 90000 : 30000);
       const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.success || !Array.isArray(data.products) || data.stale) throw new Error(data.error || 'Product-sync mislukt.');
+      if (!res.ok || !data.success || !Array.isArray(data.products) || (requireFresh && data.stale)) throw new Error(data.error || 'Product-sync mislukt.');
       setProducts(data.products);
       setCatalogCategoryRules(data.categoryRules || {});
       const receivedCategories = Array.isArray(data.catalogCategories) ? data.catalogCategories.map(category => ({ ...category, id: String(category.id), parent: String(category.parent || 0) })) : [];
       setCatalogCategories(receivedCategories);
       localStorage.setItem('pos_catalog_categories_' + storeId, JSON.stringify(receivedCategories));
       localStorage.setItem(cacheKey, JSON.stringify(data.products));
-      localStorage.setItem(cacheTimeKey, String(Date.now()));
+      localStorage.setItem(cacheTimeKey, String(data.stale ? (Date.parse(data.cached_at) || 0) : Date.now()));
       localStorage.setItem('pos_category_rules_' + storeId, JSON.stringify(data.categoryRules || {}));
       localStorage.setItem('admin_products', JSON.stringify(data.products));
       window.dispatchEvent(new CustomEvent('pos:inventory-synced', { detail: { products: data.products, storeId } }));
