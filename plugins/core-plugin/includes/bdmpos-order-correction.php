@@ -167,6 +167,14 @@ function bdmpos_correct_order( WP_REST_Request $request ) {
 	$eligible = bdmpos_correction_eligible( $order );
 	if ( 'GET' === $request->get_method() ) {
 		if ( is_wp_error( $eligible ) ) { return $eligible; }
+		$product_id = absint( $request->get_param( 'product_id' ) );
+		if ( $product_id ) {
+			try {
+				$product = bdmpos_correction_product( $product_id, absint( $request->get_param( 'variation_id' ) ) );
+				if ( '' === $product->get_price() ) { return bdmpos_correction_error( 'Dit product heeft geen standaardprijs.' ); }
+				return rest_ensure_response( array( 'success' => true, 'product' => array( 'id' => $product_id, 'variation_id' => absint( $request->get_param( 'variation_id' ) ), 'unit_price_ex_tax' => wc_format_decimal( wc_get_price_excluding_tax( $product ), 6 ) ) ) );
+			} catch ( DomainException $error ) { return bdmpos_correction_error( $error->getMessage() ); }
+		}
 		return rest_ensure_response( array( 'success' => true, 'order' => bdmpos_correction_snapshot( $order ) ) );
 	}
 
