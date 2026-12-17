@@ -14,6 +14,35 @@ const api = new WooCommerce({
   axiosConfig: { timeout: 30000, httpsAgent: getWooHttpsAgent() },
 });
 
+// A complete customer directory may span many WordPress worker cycles.
+ // Share one refresh among cashiers and keep the last valid result in memory.
+let customerSnapshot, customerRefresh, customerRetryAt = 0;
+const CUSTOMER_TTL = 120000;
+async function getCoreCustomers() {
+  const now = Date.now();
+  if (customerSnapshot && now-customerSnapshot.at<CUSTOMER_TTL) return {...customerSnapshot.data,stale:false};
+  if (!customerRefresh && now>=customerRetryAt) {
+    customerRefresh = fetchBdmposCustomers()
+      .then(data => {
+        if (!Array.isArray(data.customers)) throw new Error('Invalid customer directory');
+        customerSnapshot = {data,at:Date.now()};
+        return data;
+      })
+      .catch(error => {
+        customerRetryAt=Date.now()+15000;
+        console.warn('[CUSTOMER CACHE]',error.message);
+        return null;
+      })
+      .finally(()=>{customerRefresh=null;});
+  }
+  if (customerSnapshot) return {...customerSnapshot.data,stale:true};
+  if (!customerRefresh) return null;
+  let timer;
+  try {
+    return await Promise.race([customerRefresh,new Promise(resolve=>{timer=setTimeout(()=>resolve(null),7000);})]);
+  } finally {clearTimeout(timer);}
+}
+
 export default async function handler(req, res) {
   if (req.method !== 'GET') {
     res.setHeader('Allow', ['GET']);
@@ -25,12 +54,18 @@ export default async function handler(req, res) {
 
   try {
     if (process.env.BDMPOS_CORE_URL && process.env.BDMPOS_CORE_SECRET) {
-      const result = await fetchBdmposCustomers();
+      const result = await getCoreCustomers();
+      if (!result) {
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.setHeader('Retry-After', '15');
+        return res.status(202).json({success:false,loading:true,error:'Klanten worden op de achtergrond gesynchroniseerd.'});
+      }
       res.setHeader('Cache-Control', 'private, max-age=0, no-cache, no-store, must-revalidate');
       return res.status(200).json({
         success: true,
         customers: result.customers,
         total: result.total,
+        stale: Boolean(result.stale),
         source: 'bdmpos-core'
       });
     }
