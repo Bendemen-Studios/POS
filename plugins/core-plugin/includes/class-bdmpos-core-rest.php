@@ -10,6 +10,8 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
+require_once __DIR__ . '/bdmpos-order-correction.php';
+
 final class BDMPOS_Core_REST {
 	const REST_NAMESPACE = 'bdmpos/v1';
 	const MAX_PAGE_SIZE  = 100;
@@ -30,6 +32,16 @@ final class BDMPOS_Core_REST {
 	}
 
 	public function register_routes() {
+		register_rest_route(
+			self::REST_NAMESPACE,
+			'/orders/(?P<id>\d+)/correction',
+			array(
+				'methods' => array( 'GET', 'POST' ),
+				'callback' => 'bdmpos_correct_order',
+				'permission_callback' => array( $this, 'authenticate' ),
+			)
+		);
+
 		register_rest_route(
 			self::REST_NAMESPACE,
 			'/woocommerce',

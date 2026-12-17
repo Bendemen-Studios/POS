@@ -2,6 +2,9 @@ import WooCommerceRestApi from '@woocommerce/woocommerce-rest-api';
 import axios from 'axios';
 import { getWooHttpsAgent } from '../../../lib/woocommerce-transport';
 import { requireSession } from '../../../lib/session';
+import { getPosPurchaseReference } from '../../../lib/pos-purchase-reference.mjs';
+
+const withPurchaseReference = order => ({ ...order, pos_purchase_reference: getPosPurchaseReference(order) });
 import { fetchBdmposOrders, completeBdmposOrder, callBdmposWooApi } from '../../../lib/bdmpos-core';
 
 export default async function handler(req, res) {
@@ -27,7 +30,7 @@ export default async function handler(req, res) {
         count: data.orders.length,
         total: Number(data.total || data.orders.length),
         total_pages: Number(data.total_pages || 1),
-        orders: data.orders,
+        orders: data.orders.map(withPurchaseReference),
         source: 'bdmpos-core',
         read_only: true
       });
@@ -61,6 +64,11 @@ export default async function handler(req, res) {
   if (method === 'GET') {
     try {
       let orders = [];
+      let total = 0;
+      let totalPages = 1;
+      const page = Math.max(1, Math.min(1000000, Math.trunc(Number(req.query?.page) || 1)));
+      const perPage = Math.max(1, Math.min(100, Math.trunc(Number(req.query?.per_page) || 50)));
+      const params = { page, per_page: perPage, order: 'desc', orderby: 'date' };
 
       try {
         const api = new WooCommerceRestApi({
@@ -78,23 +86,25 @@ export default async function handler(req, res) {
           }
         });
 
-        const { data } = await api.get('orders', {
-          per_page: 50,
-          order: 'desc',
-          orderby: 'date'
-        });
+        const { data, headers } = await api.get('orders', params);
         orders = data;
+        total = Number(headers?.['x-wp-total'] ?? orders.length);
+        totalPages = Math.max(1, Number(headers?.['x-wp-totalpages']) || 1);
       } catch (sdkErr) {
         console.warn('[ORDERS API]: SDK GET mislukt/timeout, schakelt over naar native fetch fallback...', sdkErr.message);
 
-        const fallbackResponse = await axios.get(`${url}/wp-json/wc/v3/orders`, { params: { per_page: 50, order: 'desc', orderby: 'date' }, timeout: 30000, httpsAgent, headers: { Authorization: authHeader, 'Content-Type': 'application/json' } });
+        const fallbackResponse = await axios.get(`${url}/wp-json/wc/v3/orders`, { params, timeout: 30000, httpsAgent, headers: { Authorization: authHeader, 'Content-Type': 'application/json' } });
         orders = fallbackResponse.data;
+        total = Number(fallbackResponse.headers?.['x-wp-total'] ?? orders.length);
+        totalPages = Math.max(1, Number(fallbackResponse.headers?.['x-wp-totalpages']) || 1);
       }
 
       return res.status(200).json({
         success: true,
         count: Array.isArray(orders) ? orders.length : 0,
-        orders: Array.isArray(orders) ? orders : []
+        total,
+        total_pages: totalPages,
+        orders: Array.isArray(orders) ? orders.map(withPurchaseReference) : []
       });
 
     } catch (error) {
