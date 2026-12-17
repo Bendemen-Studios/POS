@@ -437,7 +437,7 @@ export default function AdminDashboard() {
     setOrdersLoading(true);
     setOrdersError('');
     try {
-      const res = await fetch('/api/woocommerce/orders?page=' + currentPage + '&source=' + orderSource + '&per_page=' + ordersPerPage + '&_refresh=' + Date.now(), { cache: 'no-store' });
+      const res = await fetch('/api/woocommerce/orders?overview=1&page=' + currentPage + '&source=' + orderSource + '&per_page=' + ordersPerPage + '&_refresh=' + Date.now(), { cache: 'no-store' });
       const responseText = await res.text();
       let data;
       try {
@@ -449,6 +449,7 @@ export default function AdminDashboard() {
         throw new Error(data.error || 'Bestellingen konden niet worden opgehaald (HTTP ' + res.status + ').');
       }
       if (requestId !== orderRequest.current) return null;
+      if (data.stale) setOrdersError('Verbinding met WooCommerce niet beschikbaar; opgeslagen bestellingen worden getoond.');
       setOrders(data.orders);
       setOrderTotal(data.has_more ? null : Number(data.total ?? data.orders.length));
       setOrderTotalPages(Math.max(1, Number(data.total_pages) || 1));
@@ -705,7 +706,7 @@ export default function AdminDashboard() {
     }
   };
 
-  const currentOrders = orders.filter(o => orderSource === 'all' || isPosPurchase(o) === (orderSource === 'pos')).slice(0, ordersPerPage);
+  const currentOrders = orders.filter(o => orderSource === 'all' || (o.is_pos_purchase ?? isPosPurchase(o)) === (orderSource === 'pos')).slice(0, ordersPerPage);
 
   if (!currentUser) {
     return (
@@ -1080,7 +1081,7 @@ export default function AdminDashboard() {
                       {currentOrders.map(o => (
                         <tr key={o.id} className="hover:bg-gray-50">
                           <td className="p-3 font-bold">#{o.number || o.id}</td>
-                          <td className="p-3 font-mono whitespace-nowrap">{getPosPurchaseReference(o) || "—"}</td>
+                          <td className="p-3 font-mono whitespace-nowrap">{o.pos_purchase_reference || getPosPurchaseReference(o) || "—"}</td>
                           <td className="p-3">{o.billing?.first_name} {o.billing?.last_name}</td>
                           <td className="p-3">
                             <select value={o.status} onChange={(e) => handleUpdateOrderStatus(o.id, e.target.value)} className="border rounded p-1.5 text-xs font-bold">
@@ -1091,7 +1092,7 @@ export default function AdminDashboard() {
                             </select>
                           </td>
                           <td className="p-3 font-bold text-red-600">€{parseFloat(o.total || 0).toFixed(2)}</td>
-                          <td className="p-3">{o.status === 'completed' && isPosPurchase(o) && <button type="button" className="border rounded px-2 py-1 font-bold" onClick={() => setCorrectingOrderId(o.id)}>Bewerken</button>}</td>
+                          <td className="p-3">{o.status === 'completed' && (o.is_pos_purchase ?? isPosPurchase(o)) && <button type="button" className="border rounded px-2 py-1 font-bold" onClick={() => setCorrectingOrderId(o.id)}>Bewerken</button>}</td>
                         </tr>
                       ))}
                       {!ordersLoading && !ordersError && currentOrders.length === 0 && (
