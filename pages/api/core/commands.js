@@ -42,9 +42,14 @@ const innerMethod = "COALESCE(JSON_UNQUOTE(JSON_EXTRACT(payload,'$.body.method')
 const read = "(action='core.request' AND ((" + method + "='GET' AND " + route + "<>'/bdmpos/v1/woocommerce') OR (" + method + "='POST' AND " + route + "='/bdmpos/v1/woocommerce' AND " + innerMethod + "='GET')))";
 const bulk = "(" + read + " AND " + route + " IN ('/bdmpos/v1/orders','/bdmpos/v1/catalog','/bdmpos/v1/categories','/bdmpos/v1/customers','/bdmpos/v1/stock','/bdmpos/v1/orders/index'))";
 
-async function claimCommands() {
+async function claimCommands(lane = 'legacy') {
   const connection = await db.getConnection();
+  let acquired = false, reusable = true;
   try {
+    // Serialize the short claim transaction across main, backup and all VPS workers.
+    const [locks] = await connection.execute("SELECT GET_LOCK('bdmpos-core-claim', 2) AS acquired");
+    acquired = Number(locks[0]?.acquired) === 1;
+    if (!acquired) return [];
     await connection.beginTransaction();
     await connection.query(
       "UPDATE pos_core_commands SET status=IF(attempts>=5,'failed','pending'), last_error=IF(attempts>=5,'Read lease expired after maximum attempts',last_error), claimed_at=NULL WHERE status='processing' AND claimed_at<DATE_SUB(CURRENT_TIMESTAMP(),INTERVAL 5 MINUTE) AND " + read
@@ -54,11 +59,23 @@ async function claimCommands() {
     await connection.query(
       "UPDATE pos_core_commands SET status='review',last_error='Worker lease expired: mutation outcome uncertain; verify before retrying' WHERE status='processing' AND claimed_at<DATE_SUB(CURRENT_TIMESTAMP(),INTERVAL 5 MINUTE) AND NOT " + read
     );
-    const [candidates] = await connection.query(
-      "SELECT id,command_id,action,payload,CASE WHEN NOT "+read+" THEN 0 WHEN "+bulk+" THEN 2 ELSE 1 END AS priority FROM pos_core_commands WHERE status='pending' AND attempts<5 ORDER BY priority,id ASC LIMIT 5 FOR UPDATE"
+    const [active] = await connection.query(
+      "SELECT id FROM pos_core_commands WHERE status='processing' AND NOT "+read+" LIMIT 1 FOR UPDATE"
     );
-    const urgent = candidates.filter(row => Number(row.priority) < 2);
-    const rows = urgent.length ? urgent : candidates.slice(0,1);
+    // The VPS executors handle Core REST requests only. Legacy actions continue
+    // through WordPress, and never overlap an in-flight write.
+    const writesAllowed = !active.length && lane !== 'read';
+    const filter = lane === 'read' ? ' AND '+read :
+      lane === 'write' ? (writesAllowed ? " AND action='core.request' AND NOT "+read : ' AND 1=0') :
+      (writesAllowed ? '' : ' AND '+read);
+    const [candidates] = await connection.query(
+      "SELECT id,command_id,action,payload,attempts,CASE WHEN NOT "+read+" THEN 0 WHEN "+bulk+" THEN 2 ELSE 1 END AS priority FROM pos_core_commands WHERE status='pending' AND attempts<5"+filter+" ORDER BY priority,id ASC LIMIT "+(lane==='legacy'?5:1)+" FOR UPDATE"
+    );
+    const writes = candidates.filter(row => Number(row.priority) === 0);
+    const interactive = candidates.filter(row => Number(row.priority) === 1);
+    // WordPress executes its batch sequentially; don't mix a write batch with
+    // expensive background jobs. VPS readers each claim just one job.
+    const rows = writes.length ? writes : interactive.length ? interactive : candidates.slice(0,1);
     if (rows.length) {
       await connection.query(
         "UPDATE pos_core_commands SET status='processing',attempts=attempts+1,claimed_at=CURRENT_TIMESTAMP() WHERE id IN (?) AND status='pending'",
@@ -66,12 +83,16 @@ async function claimCommands() {
       );
     }
     await connection.commit();
-    return rows.map(({priority,...command}) => command);
+    return rows.map(({priority,attempts,...command}) => ({...command,attempt:Number(attempts)+1}));
   } catch (error) {
     await connection.rollback();
     throw error;
   } finally {
-    connection.release();
+    if (acquired) {
+      try { await connection.query("SELECT RELEASE_LOCK('bdmpos-core-claim')"); }
+      catch (_) { reusable=false; connection.destroy(); }
+    }
+    if(reusable) connection.release();
   }
 }
 
@@ -105,7 +126,8 @@ export default async function handler(req, res) {
       return res.status(202).json({ success: true, command: rows[0] });
     }
     if (req.method === 'GET' && action === 'pull') {
-      const commands = await claimCommands();
+      const lane = ['read','write'].includes(req.query.lane) ? req.query.lane : 'legacy';
+      const commands = await claimCommands(lane);
       return res.status(200).json({ success: true, commands });
     }
     if (req.method === 'POST' && action === 'ack') {
@@ -114,11 +136,18 @@ export default async function handler(req, res) {
       const result = req.body?.result ?? null;
       const error = String(req.body?.error || '').slice(0, 500);
       if (!commandId) return res.status(400).json({ success: false, error: 'command_id required' });
+      const attempt = Number(req.body?.attempt);
+      const hasAttempt = Number.isSafeInteger(attempt) && attempt>0;
+      const desired = req.body?.review === true ? 'review' : success ? 'complete' : 'failed';
       const [update] = await db.query(
-        "UPDATE pos_core_commands SET status = ?, result = ?, last_error = ?, completed_at = CURRENT_TIMESTAMP() WHERE command_id = ? AND status IN ('processing','review')",
-        [success ? 'complete' : 'failed', JSON.stringify(result), error || null, commandId]
+        "UPDATE pos_core_commands SET status=?,result=?,last_error=?,completed_at=CURRENT_TIMESTAMP() WHERE command_id=? AND status IN ('processing','review')"+(hasAttempt?' AND attempts=?':''),
+        [desired,JSON.stringify(result),error||null,commandId,...(hasAttempt?[attempt]:[])]
       );
-      if (!update.affectedRows) return res.status(409).json({ success: false, error: 'Command is not currently processing' });
+      if (!update.affectedRows) {
+        const [existing] = await db.execute('SELECT status,attempts FROM pos_core_commands WHERE command_id=? LIMIT 1',[commandId]);
+        if (existing[0]?.status===desired && (!hasAttempt || Number(existing[0].attempts)===attempt)) return res.status(200).json({success:true,idempotent:true});
+        return res.status(409).json({ success: false, error: 'Command is not currently processing' });
+      }
       return res.status(200).json({ success: true });
     }
     if (req.method === 'GET' && action === 'status') {
