@@ -29,7 +29,7 @@ export default async function handler(req, res) {
       };
       const load = async (pageQuery = query) => {
       const data = await fetchBdmposOrders(pageQuery);
-      if (['pos', 'online'].includes(req.query?.source) && data.source_filter !== req.query.source) throw new Error('Update BDM POS Core voor de nieuwe bestelfilters.');
+      if (['pos', 'online'].includes(pageQuery.source) && data.source_filter !== pageQuery.source) throw new Error('Update BDM POS Core voor de nieuwe bestelfilters.');
       return {
         success: true,
         count: data.orders.length,
