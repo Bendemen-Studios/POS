@@ -120,6 +120,19 @@ async function execute(command) {
   }
   await acknowledge(command,{success:true,result});
 }
+// The write worker also drives the durable paid-sale outbox. Its runner
+// request must never block the worker's regular Core claim loop: the runner
+// waits for this very worker to finish the WooCommerce command.
+let paidSaleRun=null, nextPaidSaleRun=0;
+function kickPaidSaleRunner() {
+  if(lane!=='write'||stopping||paidSaleRun||Date.now()<nextPaidSaleRun)return;
+  nextPaidSaleRun=Date.now()+5000;
+  const url=endpoints[activeEndpoint].replace('/api/core/commands','/api/core/paid-sales');
+  paidSaleRun=local.post(url,{}, {timeout:300000})
+    .catch(e=>{ if(e.response?.status!==404)console.warn('Paid sale runner unavailable ('+(e.code||'unknown')+').'); })
+    .finally(()=>{paidSaleRun=null;});
+}
+
 async function main() {
   await probeQueue();
   const version=await checkCore();
@@ -127,6 +140,7 @@ async function main() {
   if(process.argv.includes('--check'))return;
   let idleDelay = lane==='write' ? 500 : 1000;
   while(!stopping) {
+    kickPaidSaleRunner();
     try {
       if(Date.now()>=healthyUntil)await checkCore();
       if(!queueVerified)await probeQueue();
