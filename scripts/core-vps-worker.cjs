@@ -41,7 +41,7 @@ function isRead(payload) {
 async function checkCore() {
   const response=await remote.get(core+'/health',{timeout:10000});
   if(response.status!==200 || response.data?.success!==true || response.data.service!=='bdmpos-core') throw new Error('Authenticated WordPress Core health check failed (HTTP '+response.status+').');
-  healthyUntil=Date.now()+30000;
+  healthyUntil=Date.now()+30000+Math.floor(Math.random()*15000);
   return response.data.version || 'unknown';
 }
 async function probeEndpoint(i) {
@@ -125,13 +125,21 @@ async function main() {
   const version=await checkCore();
   console.log('Core worker: queue reachable; authenticated Core '+version+'; lane='+lane);
   if(process.argv.includes('--check'))return;
+  let idleDelay = lane==='write' ? 500 : 1000;
   while(!stopping) {
     try {
       if(Date.now()>=healthyUntil)await checkCore();
       if(!queueVerified)await probeQueue();
       if(stopping)break;
       const command=await pull();
-      if(command)await execute(command);else await sleep(1000+Math.floor(Math.random()*500));
+      if(command) {
+        idleDelay = lane==='write' ? 500 : 1000;
+        await execute(command);
+      } else {
+        // Keep checkout response time short; idle readers gradually back off.
+        await sleep(idleDelay+Math.floor(Math.random()*500));
+        idleDelay = Math.min(lane==='write'?1000:8000, idleDelay*2);
+      }
     } catch(e) {
       // Do not leak URLs containing secrets, response bodies or customer data.
       console.warn('Core worker: waiting for connection or queue ('+(e.code||'unavailable')+'). WordPress fallback remains available.');
