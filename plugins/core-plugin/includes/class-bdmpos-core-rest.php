@@ -504,6 +504,26 @@ final class BDMPOS_Core_REST {
 		if ( '' !== $after ) { $args['date_created'] = '>=' . $after; }
 		if ( '' !== $before ) { $args['date_created'] = isset( $args['date_created'] ) ? array( $args['date_created'], '<=' . $before ) : '<=' . $before; }
 		try {
+		$source = $request->get_param( 'source' );
+		if ( in_array( $source, array( 'pos', 'online' ), true ) ) {
+			// Classify before slicing, compatible with HPOS and legacy storage.
+			$scan = $args;
+			$scan['limit'] = 100;
+			$scan['page'] = 1;
+			$total = 0;
+			$items = array();
+			$offset = ( $page - 1 ) * $per_page;
+			do {
+				$batch = wc_get_orders( $scan );
+				foreach ( $batch->orders as $order ) {
+					if ( ! ( $order instanceof WC_Order ) || bdmpos_is_pos_purchase( $order ) !== ( 'pos' === $source ) ) { continue; }
+					if ( $total >= $offset && count( $items ) < $per_page ) { $items[] = $this->serialize_order( $order ); }
+					++$total;
+				}
+				++$scan['page'];
+			} while ( $scan['page'] <= $batch->max_num_pages );
+			return rest_ensure_response( array( 'success' => true, 'page' => $page, 'per_page' => $per_page, 'total' => $total, 'total_pages' => (int) ceil( $total / $per_page ), 'orders' => $items, 'source_filter' => $source ) );
+		}
 			$query = wc_get_orders( $args );
 			$orders = is_object( $query ) && isset( $query->orders ) ? $query->orders : array();
 			$total = is_object( $query ) && isset( $query->total ) ? (int) $query->total : count( $orders );
