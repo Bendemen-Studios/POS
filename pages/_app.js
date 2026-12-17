@@ -1,5 +1,6 @@
 import Head from 'next/head';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useCallback } from 'react';
+import PosNotice, { PosToast } from '../components/PosNotice';
 import { useRouter } from 'next/router';
 import '../styles/globals.css';
 import { getPosConnectionSnapshot, startPosConnection } from '../lib/pos-connection.mjs';
@@ -260,6 +261,7 @@ function installOfflineAjaxBridge(notify) {
 export default function App({ Component, pageProps }) {
   const router = useRouter();
   const [offlineSyncMessage, setOfflineSyncMessage] = useState(null);
+  const dismissSyncMessage = useCallback(() => setOfflineSyncMessage(null), []);
   const { online: serverOnline } = usePosConnection();
   const [adminOfflinePopupDismissed, setAdminOfflinePopupDismissed] = useState(true);
 
@@ -270,8 +272,7 @@ export default function App({ Component, pageProps }) {
     registerNativePWA();
     const stopOfflineBridge = installOfflineAjaxBridge((message) => {
       if (message) {
-        setOfflineSyncMessage(message);
-        window.setTimeout(() => setOfflineSyncMessage(null), 4500);
+        setOfflineSyncMessage({ type: message.startsWith('✅') ? 'success' : 'warning', message: message.replace(/^🗑️\s*/, '') });
       }
     });
     const blockedHandler = () => setAdminOfflinePopupDismissed(false);
@@ -300,21 +301,13 @@ export default function App({ Component, pageProps }) {
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
       </Head>
-      {offlineSyncMessage && (
-        <div role="status" aria-live="polite" style={{ position: 'fixed', top: 18, left: '50%', transform: 'translateX(-50%)', zIndex: 99999, background: '#111827', color: '#fff', padding: '12px 18px', borderRadius: 10, boxShadow: '0 8px 30px rgba(0,0,0,.28)', fontSize: 15, fontWeight: 600, pointerEvents: 'none' }}>
-          {offlineSyncMessage}
-        </div>
-      )}
+      <PosToast notice={offlineSyncMessage} onDismiss={dismissSyncMessage} placement="bottom" />
       <Component {...pageProps} />
       {showAdminOfflinePopup && (
         <div style={{ position: 'fixed', inset: 0, zIndex: 100000, background: 'rgba(17,24,39,.20)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24, pointerEvents: 'none' }}>
           <div role="dialog" aria-modal="false" style={{ position: 'relative', maxWidth: 440, width: '100%', background: '#fff', borderRadius: 14, padding: 28, paddingTop: 24, boxShadow: '0 18px 60px rgba(0,0,0,.3)', textAlign: 'center', pointerEvents: 'auto' }}>
             <button type="button" aria-label="Melding sluiten" onClick={() => setAdminOfflinePopupDismissed(true)} style={{ position: 'absolute', top: 10, right: 12, border: 0, background: 'transparent', color: '#6b7280', fontSize: 24, lineHeight: 1, cursor: 'pointer', padding: 6 }}>×</button>
-            <div style={{ fontSize: 42, marginBottom: 10 }}>🔒</div>
-            <div style={{ fontSize: 22, fontWeight: 800, marginBottom: 8 }}>Admin alleen-lezen</div>
-            <div style={{ color: '#6b7280', fontSize: 14, lineHeight: 1.5 }}>
-              De VPS is offline. Admin-wijzigingen zijn tijdelijk geblokkeerd. Je lokaal gecachte Admin-gegevens blijven beschikbaar.
-            </div>
+            <PosNotice type="warning" title="Admin alleen-lezen">De VPS is offline. Admin-wijzigingen zijn tijdelijk geblokkeerd. Je lokaal gecachte Admin-gegevens blijven beschikbaar.</PosNotice>
             <div style={{ marginTop: 14, color: '#9ca3af', fontSize: 12 }}>Sluit deze melding met ×. Zodra de server weer online is, wordt Admin automatisch vrijgegeven.</div>
           </div>
         </div>
