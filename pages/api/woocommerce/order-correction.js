@@ -39,7 +39,10 @@ export default async function handler(req, res) {
       params = { product_id, variation_id };
     }
     const result = await correctBdmposOrder(id, body, params);
-    if (req.method === 'POST') await invalidateOrderPages();
+    if (req.method === 'POST') {
+      const refreshed = await invalidateOrderPages();
+      return res.status(200).json({ ...result, overview_refresh_failed: !refreshed });
+    }
     return res.status(200).json(result);
   } catch (error) {
     const status = Number(error.response?.status);
