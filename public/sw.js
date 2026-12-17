@@ -230,8 +230,8 @@ self.addEventListener('install', event => {
 self.addEventListener('activate', event => {
   event.waitUntil((async () => {
     await self.clients.claim();
-    const cache = await caches.open(SHELL_CACHE);
-    await warmShell(cache);
+    // Do not block activation on downloading an entire deployment.
+    await caches.open(SHELL_CACHE);
   })());
 });
 
@@ -249,18 +249,27 @@ async function cachedNavigation(pathname) {
   return new Response('<!doctype html><html lang="nl"><meta name="viewport" content="width=device-width, initial-scale=1"><title>BDM POS</title><body style="font-family:Arial;padding:30px"><h1>BDM POS</h1><p>De kassa kan nu niet volledig laden. Lokale bestellingen blijven bewaard.</p><button onclick="location.reload()">Opnieuw proberen</button></body></html>', { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
 }
 
-self.addEventListener('message', event => { if (event.data?.type === 'SKIP_WAITING') self.skipWaiting(); });
+self.addEventListener('message', event => {
+  if (event.data?.type === 'SKIP_WAITING') event.waitUntil(self.skipWaiting());
+  if (event.data?.type === 'WARM_SHELL') event.waitUntil(caches.open(SHELL_CACHE).then(warmShell));
+});
 
 self.addEventListener('fetch', event => {
   const request = event.request;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+  if (request.method === 'GET' && url.pathname === '/recover.html') {
+    event.respondWith(fetch(request, { cache: 'no-store' }).catch(() => cachedNavigation('/recover.html')));
+    return;
+  }
   if (request.method === 'GET' && url.pathname === '/api/admin/store' && (url.searchParams.has('_pos_health') || url.searchParams.has('healthcheck'))) { event.respondWith(handleServerStatusRequest(request)); return; }
   if (request.method === 'GET' && isCacheableApi(url.pathname) && !request.headers.get('Authorization')) {
     event.respondWith(new Response(JSON.stringify({ success:false, error:'Sessie ontbreekt.' }), { status:401, headers:{'Content-Type':'application/json','Cache-Control':'no-store'} }));
     return;
   }
   if (request.method === 'GET' && url.pathname === '/api/woocommerce/products') { event.respondWith(handleProductRequest(request)); return; }
+  // Admin order pages must receive authoritative data and allow the Core worker time to respond.
+  if (request.method === 'GET' && url.pathname === '/api/woocommerce/orders') { event.respondWith(fetch(request, { cache: 'no-store' })); return; }
   if (request.method === 'GET' && STALE_WHILE_REVALIDATE_API.has(url.pathname)) { event.respondWith(handleStaleApiRequest(request)); return; }
   if (request.method !== 'GET') return;
   if (url.pathname.startsWith('/api/') && isCacheableApi(url.pathname)) { event.respondWith(onlineFirstApi(request, API_TIMEOUT)); return; }
@@ -278,18 +287,20 @@ self.addEventListener('fetch', event => {
     return;
   }
   if (request.mode === 'navigate') {
-    // Serve live HTML only when its referenced assets are complete. Never
-    // replace a working offline shell with an incomplete deployment.
-    event.respondWith((async () => {
-      const cache = await caches.open(SHELL_CACHE);
-      try {
-        const response = await timeoutFetch(request, NAVIGATION_TIMEOUT);
-        if (!SHELL_ROUTES.has(url.pathname)) return response;
-        if (response.ok && await saveShell(cache, url.pathname, response)) return response;
-        if (response.status === 401 || response.status === 403) return response;
-      } catch (_) {}
+    // Serve online HTML immediately. Asset validation belongs to the offline
+    // cache, never to the live navigation's critical path.
+    const live = timeoutFetch(request, NAVIGATION_TIMEOUT).catch(() => null);
+    if (SHELL_ROUTES.has(url.pathname)) {
+      event.waitUntil(live.then(response => {
+        if (!response || !response.ok || response.redirected) return;
+        const copy = response.clone();
+        return caches.open(SHELL_CACHE).then(cache => saveShell(cache, url.pathname, copy));
+      }).catch(() => {}));
+    }
+    event.respondWith(live.then(response => {
+      if (response && (response.status < 500 || !SHELL_ROUTES.has(url.pathname))) return response;
       return cachedNavigation(url.pathname);
-    })());
+    }));
     return;
   }
   // Do not cache arbitrary navigation/data responses or old Next.js manifests.
