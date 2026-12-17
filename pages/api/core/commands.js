@@ -87,7 +87,7 @@ async function claimCommands(lane = 'legacy') {
       if(lanes.has('write')) filter += " AND (action<>'core.request' OR "+read+")";
     }
     const [candidates] = await connection.query(
-      "SELECT id,command_id,action,payload,attempts,CASE WHEN NOT "+read+" THEN 0 WHEN "+bulk+" THEN 2 ELSE 1 END AS priority FROM pos_core_commands WHERE status='pending' AND attempts<5"+filter+" ORDER BY priority,id ASC LIMIT "+(lane==='legacy'?5:1)+" FOR UPDATE"
+      "SELECT id,command_id,action,payload,attempts,CASE WHEN NOT "+read+" THEN 0 WHEN "+bulk+" THEN 2 ELSE 1 END AS priority FROM pos_core_commands WHERE status='pending' AND (attempts<5 OR NOT "+read+")"+filter+" ORDER BY priority,id ASC LIMIT "+(lane==='legacy'?5:1)+" FOR UPDATE"
     );
     const writes = candidates.filter(row => Number(row.priority) === 0);
     const interactive = candidates.filter(row => Number(row.priority) === 1);
