@@ -3,7 +3,7 @@ import axios from 'axios';
 import { getWooHttpsAgent } from '../../../lib/woocommerce-transport';
 import { requireSession } from '../../../lib/session';
 import db from '../../../lib/db';
-import { getStoreCatalogExclusions, isCatalogProductVisible } from '../../../lib/catalog-exclusions';
+import { getStoreCatalogExclusions, createCatalogVisibilityFilter } from '../../../lib/catalog-exclusions';
 import { fetchBdmposCatalog } from '../../../lib/bdmpos-core';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -100,9 +100,7 @@ export default async function handler(req, res) {
         variations_data: Array.isArray(product.variations_data) ? product.variations_data : []
       }));
       const exclusions = await getStoreCatalogExclusions(requestedStoreId);
-      const visibleProducts = normalizedProducts.filter(product =>
-        isCatalogProductVisible(product, exclusions, coreCatalog.categories)
-      );
+      const visibleProducts = normalizedProducts.filter(createCatalogVisibilityFilter(exclusions, coreCatalog.categories));
       return {
         success: true,
         count: visibleProducts.length,
@@ -277,9 +275,7 @@ export default async function handler(req, res) {
     // Apply centrally stored admin exclusions to the POS catalog only.
     // WooCommerce products and categories remain untouched on the webshop.
     const exclusions = await getStoreCatalogExclusions(requestedStoreId);
-    const visibleProducts = normalizedProducts.filter(product =>
-      isCatalogProductVisible(product, exclusions, catalogCategories)
-    );
+    const visibleProducts = normalizedProducts.filter(createCatalogVisibilityFilter(exclusions, catalogCategories));
 
     return {
       success: true,
