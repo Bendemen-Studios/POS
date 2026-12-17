@@ -28,7 +28,7 @@ export default async function handler(req, res) {
         status: req.query?.status,
         source: req.query?.source
       };
-      if (req.query.overview === '1' && !query.after && !query.before && !query.status) return res.status(200).json(await indexedOrderPage(query));
+      if (process.env.BDMPOS_ORDER_INDEX_ENABLED === '1' && req.query.overview === '1' && !query.after && !query.before && !query.status) return res.status(200).json(await indexedOrderPage(query));
       const load = async (pageQuery = query) => {
       const data = await fetchBdmposOrders(pageQuery);
       if (['pos', 'online'].includes(pageQuery.source) && data.source_filter !== pageQuery.source) throw new Error('Update BDM POS Core voor de nieuwe bestelfilters.');
