@@ -302,7 +302,7 @@ export default function App({ Component, pageProps }) {
         <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
       </Head>
       <PosToast notice={offlineSyncMessage} onDismiss={dismissSyncMessage} placement="bottom" />
-      <Component {...pageProps} />
+      <Component {...pageProps} globalNoticeOpen={Boolean(offlineSyncMessage?.message)} />
       {showAdminOfflinePopup && (
         <div style={{ position: 'fixed', inset: 0, zIndex: 100000, background: 'rgba(17,24,39,.20)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24, pointerEvents: 'none' }}>
           <div role="dialog" aria-modal="false" style={{ position: 'relative', maxWidth: 440, width: '100%', background: '#fff', borderRadius: 14, padding: 28, paddingTop: 24, boxShadow: '0 18px 60px rgba(0,0,0,.3)', textAlign: 'center', pointerEvents: 'auto' }}>
