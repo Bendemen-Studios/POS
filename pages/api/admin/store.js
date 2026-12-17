@@ -4,6 +4,29 @@ import { requireSession } from '../../../lib/session';
 const PROTECTED_STORE_ID = 'store_ons_winkeltje';
 const PROTECTED_STORE_NAME = 'ons winkeltje';
 
+// Coalesce probes across tills and cap the lifetime of a stalled database
+// operation. A timed-out query is not replaced until it actually settles.
+let healthQuery = null;
+let healthResult = null;
+let healthCheckedAt = 0;
+async function checkDatabaseHealth() {
+  if (healthResult !== null && Date.now() - healthCheckedAt < 500) return healthResult;
+  if (!healthQuery) {
+    healthQuery = db.query({ sql: 'SELECT 1 AS ok', timeout: 1200 })
+      .then(() => true, () => false)
+      .then(healthy => {
+        healthResult = healthy;
+        healthCheckedAt = Date.now();
+        return healthy;
+      }).finally(() => { healthQuery = null; });
+  }
+  let timer;
+  try {
+    return await Promise.race([healthQuery, new Promise(resolve => { timer = setTimeout(() => resolve(false), 1400); })]);
+  } finally { clearTimeout(timer); }
+}
+
+
 export default async function handler(req, res) {
   const { method } = req;
 
@@ -11,32 +34,15 @@ export default async function handler(req, res) {
   // idempotency table and WooCommerce, so browser connectivity alone is not
   // enough to decide whether an order can be sent directly.
   if (method === 'GET' && (Object.prototype.hasOwnProperty.call(req.query, 'healthcheck') || Object.prototype.hasOwnProperty.call(req.query, '_pos_health'))) {
+    res.setHeader('Cache-Control', 'private, no-store, no-cache, max-age=0, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
     const startedAt = Date.now();
-    try {
-      // Server status is deliberately a VPS/POS check, not a WooCommerce
-      // check. WooCommerce can be slow while the POS API and database are
-      // perfectly reachable; that must not switch the terminal to local mode.
-      await db.query('SELECT 1 AS ok');
-      return res.status(200).json({
-        success: true,
-        online: true,
-        pos: true,
-        database: true,
-        woocommerce: null,
-        latencyMs: Date.now() - startedAt,
-        timestamp: Date.now()
-      });
-    } catch (error) {
-      return res.status(200).json({
-        success: true,
-        online: false,
-        pos: true,
-        database: false,
-        woocommerce: null,
-        latencyMs: Date.now() - startedAt,
-        timestamp: Date.now()
-      });
-    }
+    const healthy = await checkDatabaseHealth();
+    return res.status(200).json({
+      success: true, online: healthy, pos: true, database: healthy,
+      woocommerce: null, latencyMs: Date.now() - startedAt, timestamp: Date.now()
+    });
   }
 
   const session = await requireSession(req, res, method === 'GET' ? {} : { roles: ['admin', 'super_admin', 'administrator'] });
