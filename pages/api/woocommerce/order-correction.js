@@ -30,7 +30,14 @@ export default async function handler(req, res) {
       body = { version, reason: reason.trim(), actor: String(user.username || user.id) + ' (#' + user.id + ')', lines: normalized, fees: normalizedFees, points_redeemed };
       body.request_id = createHash('sha256').update(JSON.stringify([id, body])).digest('hex');
     }
-    const result = await correctBdmposOrder(id, body);
+    let params;
+    if (req.method === 'GET' && req.query.product_id !== undefined) {
+      const product_id = Number(req.query.product_id);
+      const variation_id = Number(req.query.variation_id || 0);
+      if (!Number.isSafeInteger(product_id) || product_id < 1 || !Number.isSafeInteger(variation_id) || variation_id < 0) return res.status(400).json({ success: false, error: 'Ongeldig product.' });
+      params = { product_id, variation_id };
+    }
+    const result = await correctBdmposOrder(id, body, params);
     return res.status(200).json(result);
   } catch (error) {
     const status = Number(error.response?.status);
