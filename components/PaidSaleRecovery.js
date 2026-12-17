@@ -1,7 +1,8 @@
+import PosNotice from './PosNotice';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { readSaleQueue, prepareQueuedSales, saleForRegistration, settleQueuedSale, saleKey } from '../lib/pos-sale-queue.mjs';
 
-const labels={queued:'Ontvangen',processing:'In verwerking',retry:'Automatische retry',review:'Manager / Technische Dienst',complete:'Voltooid'};
+const labels={queued:'⏳ Ontvangen',processing:'⏳ In verwerking',retry:'⚠️ Automatische retry',review:'❌ Manager / Technische Dienst',complete:'✅ Voltooid'};
 const money=n=>Number.isFinite(Number(n))&&n!=null?'€ '+Number(n).toFixed(2):'Onbekend';
 const payment={cash:'Contant',manual_pin:'Handmatige pin',sumup:'SumUp'};
 const stamp=n=>n?new Date(n).toLocaleString('nl-NL'):'—';
@@ -75,7 +76,7 @@ export default function PaidSaleRecovery() {
       const data=await request('/api/admin/paid-sales?id='+encodeURIComponent(sale.clientOrderId));
       if(seq!==detailRequest.current)return;
       setDetail(data.sale);setItems((data.sale.payload?.orderItems||[]).map(i=>({...i})));
-    }catch(e){if(seq===detailRequest.current)setMessage(e.message);}
+    }catch(e){if(seq===detailRequest.current)setMessage({type:'error',text:e.message});}
   };
 
   const perform=async()=>{
@@ -83,12 +84,12 @@ export default function PaidSaleRecovery() {
     setBusy(true);setMessage('');
     try{
       const data=await post('/api/admin/paid-sales',{id:detail.clientOrderId,action,reason,items,wooOrderId:Number(wooOrderId)});
-      setMessage(data.sale.status==='complete'?'WooCommerce-bestelling gecontroleerd en gekoppeld.':'Herstelactie opgeslagen. De server verwerkt dezelfde betaalde bestelling verder.');
+      setMessage({type:data.sale.status==='review'?'warning':'success',text:data.sale.status==='complete'?'WooCommerce-bestelling gecontroleerd en gekoppeld.':'Herstelactie opgeslagen. Controleer de actuele status van de verkoop.'});
       setAction('');setReason('');
       const updated=await request('/api/admin/paid-sales?id='+encodeURIComponent(detail.clientOrderId));
       setDetail(updated.sale);
       await refresh();await uploadLocal();
-    }catch(e){setMessage(e.message);}
+    }catch(e){setMessage({type:'error',text:e.message});}
     finally{setBusy(false);}
   };
   const ids=new Set(sales.map(s=>s.clientOrderId));
@@ -102,7 +103,7 @@ export default function PaidSaleRecovery() {
       <button onClick={()=>{refresh();uploadLocal();}} className="bg-black text-white rounded px-4 py-2 text-sm font-bold">Verversen</button>
     </div>
     <div className="flex flex-wrap gap-3 text-sm"><span className="bg-gray-100 rounded px-3 py-2">{visible.length} in overzicht</span><span className="bg-red-100 text-red-800 rounded px-3 py-2">{reviews} ter controle</span><label className="flex gap-2 items-center"><input type="checkbox" checked={showComplete} onChange={e=>setShowComplete(e.target.checked)}/> Ook voltooide verkopen</label></div>
-    {error&&<p role="alert" className="p-3 bg-red-50 text-red-800 rounded text-sm">{error}</p>}
+    {error&&<PosNotice type="error">{error}</PosNotice>}
     <p className="text-xs text-gray-600">De server probeert tijdelijke fouten maximaal vijf keer, met oplopende wachttijden. Een onzekere uitkomst wordt direct geblokkeerd voor controle. Lokale verkopen zonder serververbinding zijn alleen zichtbaar op het oorspronkelijke apparaat.</p>
     {!visible.length&&<div className="border rounded p-5 text-gray-600">Geen openstaande betaalde bestellingen gevonden.</div>}
     <div className="space-y-2">{visible.map(s=><button type="button" key={s.clientOrderId} onClick={()=>select(s)} className={'w-full text-left border rounded-lg p-3 '+(selected===s.clientOrderId?'border-black bg-gray-50':'bg-white')}>
@@ -110,7 +111,7 @@ export default function PaidSaleRecovery() {
       <div className="text-xs text-gray-600">{payment[s.payload?.paymentMethod]||s.payload?.paymentMethod} · Filiaal {s.storeId} · {stamp(s.payload?.created_at||s.createdAt)}</div>
       <div className="text-sm">{(s.payload?.orderItems||[]).map(i=>i.quantity+'× '+(i.name||i.title||i.id)).join(', ')}</div>
       <div className="text-xs text-gray-600">Pogingen: {s.attempts}/5 {s.wooOrderId?' · WooCommerce #'+s.wooOrderId:''}</div>
-      {s.error&&<p className="text-xs text-red-800 mt-1 break-words">{s.error}</p>}
+      {s.error&&<p className={'text-xs mt-1 break-words '+(s.status==='review'?'text-red-800':'text-yellow-800')}>{s.status==='review'?'❌':'⚠️'} {s.error}</p>}
     </button>)}</div>
     {detail&&<div className="border-2 border-gray-300 rounded-lg p-4 space-y-3">
       <div className="flex justify-between gap-2"><h3 className="font-bold text-base">Verkoopdetails</h3><button disabled={busy} onClick={()=>{detailRequest.current++;setDetail(null);setSelected(null);setAction('');}} className="underline text-sm">Sluiten</button></div>
@@ -118,11 +119,11 @@ export default function PaidSaleRecovery() {
       <p className="text-sm">Status: <strong>{labels[detail.status]||'Lokaal'}</strong> · {detail.attempts}/5 pogingen ({detail.totalAttempts??detail.attempts} totaal)</p>
       <div className="grid grid-cols-2 gap-2 text-sm"><div>Filiaal: {detail.storeId}</div><div>Medewerker: {detailPayload.cashierId||'Onbekend'}</div><div>Klant: {detailPayload.customerId||'Geen'}</div><div>{payment[detailPayload.paymentMethod]||detailPayload.paymentMethod}</div><div>Betaald: <strong>{money(detailPayload.totals?.totalPaid)}</strong></div><div>Korting: {money(Number(detailPayload.totals?.discountAmount||0)+Number(detailPayload.totals?.pointsDiscount||0))}</div><div>Punten gebruikt: {detailPayload.totals?.pointsUsed||0}</div>{detail.wooOrderId&&<div>WooCommerce #{detail.wooOrderId}</div>}</div>
       <div className="overflow-x-auto"><table className="w-full text-sm"><thead className="text-left bg-gray-100"><tr><th className="p-2">Artikel</th><th className="p-2">Aantal</th><th className="p-2">Prijs/st.</th></tr></thead><tbody>{(detailPayload.orderItems||[]).map((i,n)=><tr className="border-b" key={n}><td className="p-2">{i.name||i.title||i.id}<div className="text-xs text-gray-500">Product {i.product_id||i.id}{i.variation_id?' / variant '+i.variation_id:''}</div></td><td className="p-2">{i.quantity}</td><td className="p-2">{money(i.price)}</td></tr>)}</tbody></table></div>
-      {detail.error&&<div className="p-3 bg-red-50 rounded text-sm text-red-800 break-words"><strong>Laatste fout</strong><p>{detail.error}</p></div>}
+      {detail.error&&<PosNotice type={detail.status==='review'?'error':'warning'} title="Laatste melding">{detail.error}</PosNotice>}
       {detail.coreCommands?.length>0&&<div className="text-xs space-y-1"><strong>Core-opdrachten</strong>{detail.coreCommands.map(c=><p key={c.id} className="break-all">{c.status} · {c.attempts} poging(en){c.safeRejected?' · vóór uitvoering geweigerd':''}{c.error?' · '+c.error:''}</p>)}</div>}
       {detail.history?.length>0&&<details className="text-xs"><summary className="font-bold cursor-pointer">Pogingen en herstelgeschiedenis</summary>{detail.history.map((h,n)=><p key={n} className="border-b py-1 break-words">{stamp(h.created_at)} · {h.actor} · {h.detail}</p>)}</details>}
       {detail.originalPayload&&JSON.stringify(detail.originalPayload)!==JSON.stringify(detail.payload)&&<details className="text-xs"><summary className="font-bold">Oorspronkelijk gekocht</summary>{detail.originalPayload.orderItems?.map((i,n)=><p key={n}>{i.quantity}× {i.name} — {money(i.price)}</p>)}</details>}
-      {detail.localOnly?<button disabled={busy} onClick={async()=>{await uploadLocal();setMessage('Lokale verkoop aangeboden. Ververs en open de serverregistratie zodra deze beschikbaar is.');}} className="bg-black text-white rounded px-3 py-2 text-sm">Lokaal opnieuw aanbieden</button>:detail.status==='review'&&<div className="flex flex-wrap gap-2">
+      {detail.localOnly?<button disabled={busy} onClick={async()=>{await uploadLocal();setMessage({type:'warning',text:'Lokale verkoop aangeboden. Ververs en open de serverregistratie zodra deze beschikbaar is.'});}} className="bg-black text-white rounded px-3 py-2 text-sm">Lokaal opnieuw aanbieden</button>:detail.status==='review'&&<div className="flex flex-wrap gap-2">
         <button disabled={busy} onClick={()=>setAction('retry')} className="bg-blue-700 text-white rounded px-3 py-2 text-sm">Opnieuw proberen</button>
         {!detail.wooOrderId&&(!detail.coreCommands?.length||detail.coreCommands.every(c=>c.safeRejected))&&<button disabled={busy} onClick={()=>setAction('manual')} className="bg-gray-800 text-white rounded px-3 py-2 text-sm">Handmatig toevoegen</button>}
         <button disabled={busy} onClick={()=>setAction('link')} className="border border-gray-600 rounded px-3 py-2 text-sm">Handmatig / bestaande order koppelen</button>
@@ -147,7 +148,7 @@ export default function PaidSaleRecovery() {
         <label className="block text-sm font-bold">Reden voor herstel<textarea className="block w-full border rounded p-2 font-normal" value={reason} onChange={e=>setReason(e.target.value)} maxLength={500} placeholder="Wat is gecontroleerd of aangepast?"/></label>
         <div className="flex gap-2"><button disabled={busy||reason.trim().length<5||(action==='manual'&&!items.length)||(action==='link'&&!Number(wooOrderId))} onClick={perform} className="bg-black disabled:bg-gray-400 rounded text-white px-3 py-2 text-sm">{busy?'Bezig…':'Bevestig herstelactie'}</button><button disabled={busy} onClick={()=>setAction('')} className="underline text-sm">Annuleren</button></div>
       </div>}
-      {message&&<p role="status" className="p-2 text-sm border rounded break-words">{message}</p>}
+      {message&&<PosNotice type={message.type}>{message.text}</PosNotice>}
     </div>}
   </section>;
 }
