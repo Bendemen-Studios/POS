@@ -1,3 +1,4 @@
+import { indexedOrderPage } from '../../../lib/order-index';
 import { cachedOrderPage, invalidateOrderPages } from '../../../lib/order-page-cache';
 import WooCommerceRestApi from '@woocommerce/woocommerce-rest-api';
 import axios from 'axios';
@@ -27,6 +28,7 @@ export default async function handler(req, res) {
         status: req.query?.status,
         source: req.query?.source
       };
+      if (req.query.overview === '1' && !query.after && !query.before && !query.status) return res.status(200).json(await indexedOrderPage(query));
       const load = async (pageQuery = query) => {
       const data = await fetchBdmposOrders(pageQuery);
       if (['pos', 'online'].includes(pageQuery.source) && data.source_filter !== pageQuery.source) throw new Error('Update BDM POS Core voor de nieuwe bestelfilters.');
