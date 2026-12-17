@@ -218,7 +218,7 @@ function installOfflineAjaxBridge(notify) {
     if (notifyKeys.has(key)) {
       const oldCount = getOfflineQueueCount(originalGetItem.call(this, key));
       const newCount = getOfflineQueueCount(value);
-      const message = newCount < oldCount ? `✅ ${oldCount - newCount} offline bestelling(en) succesvol geüpload!` : null;
+      const message = newCount < oldCount ? `✅ ${oldCount - newCount} bestelling(en) succesvol gesynchroniseerd!` : null;
       originalSetItem.call(this, key, value);
       scheduleRefresh(key, message);
       return;
@@ -229,14 +229,14 @@ function installOfflineAjaxBridge(notify) {
   Storage.prototype.removeItem = function(key) {
     const oldCount = notifyKeys.has(key) ? getOfflineQueueCount(originalGetItem.call(this, key)) : 0;
     originalRemoveItem.call(this, key);
-    if (notifyKeys.has(key) && oldCount > 0) scheduleRefresh(key, `🗑️ ${oldCount} offline bestelling(en) uit de wachtrij verwijderd.`);
+    if (notifyKeys.has(key) && oldCount > 0) scheduleRefresh(key, `🗑️ ${oldCount} bestelling(en) uit de lokale wachtrij afgehandeld.`);
   };
 
   const handleStorage = (event) => {
     if (!event.key || !notifyKeys.has(event.key)) return;
     const oldCount = getOfflineQueueCount(event.oldValue);
     const newCount = getOfflineQueueCount(event.newValue);
-    const message = newCount < oldCount ? `✅ ${oldCount - newCount} offline bestelling(en) succesvol geüpload!` : null;
+    const message = newCount < oldCount ? `✅ ${oldCount - newCount} bestelling(en) succesvol gesynchroniseerd!` : null;
     scheduleRefresh(event.key, message);
   };
 
