@@ -5,19 +5,26 @@ set -Eeuo pipefail
 APP_NAME="${POS_APP_NAME:-bendemen-pos}"
 REQUESTED_DIR="${POS_APP_DIR:-}"
 REQUESTED_PORT="${POS_APP_PORT:-}"
+PM2_USER="${POS_PM2_USER:-bendemenpos}"
+PM2_HOME_DIR="${POS_PM2_HOME:-/var/lib/bendemenpos/.pm2}"
 BRANCH=main
 PUBLIC_URL="${POS_PUBLIC_URL:-https://pos.bendemen.com/}"
 
 if [ "$(id -u)" -ne 0 ]; then
-  echo "Gebruik sudo bash deploy.sh (onder de gebruiker die productie-PM2 beheert)."
+  echo "Gebruik sudo bash deploy.sh."
   exit 1
 fi
-for cmd in git npm node pm2 curl; do
+for cmd in git npm node pm2 curl sudo; do
   command -v "$cmd" >/dev/null || { echo "$cmd ontbreekt"; exit 1; }
 done
 
+id "$PM2_USER" >/dev/null
+test -S "$PM2_HOME_DIR/rpc.sock" || { echo "Productie-PM2 socket ontbreekt: $PM2_HOME_DIR"; exit 1; }
+prod_pm2() {
+  sudo -u "$PM2_USER" -H env PM2_HOME="$PM2_HOME_DIR" pm2 "$@"
+}
 # Only read process name, working directory and port; never print PM2 secrets.
-PROCESS_INFO="$(pm2 jlist | APP_NAME="$APP_NAME" node -e '
+PROCESS_INFO="$(prod_pm2 jlist | APP_NAME="$APP_NAME" node -e '
 let s="";process.stdin.on("data",c=>s+=c);process.stdin.on("end",()=>{
  const list=JSON.parse(s).filter(p=>p.name===process.env.APP_NAME);
  if(!list.length){console.error("PM2-proces niet gevonden: "+process.env.APP_NAME);process.exit(1)}
@@ -48,7 +55,7 @@ if ! git diff --quiet || ! git diff --cached --quiet; then
   echo "Lokale broncodewijzigingen aanwezig; deployment afgebroken om ze te bewaren."
   exit 1
 fi
-echo "Productie-PM2: $APP_NAME | map: $APP_DIR | poort: $APP_PORT"
+echo "Productie-PM2 ($PM2_USER / $PM2_HOME_DIR): $APP_NAME | map: $APP_DIR | poort: $APP_PORT"
 OLD_COMMIT="$(git rev-parse HEAD)"
 git fetch --prune origin "$BRANCH"
 TARGET="$(git rev-parse "origin/$BRANCH")"
@@ -59,7 +66,7 @@ echo "Build van $OLD_COMMIT naar $TARGET"
 STATIC_BACKUP="$(mktemp -d)"
 trap 'rm -rf "$STATIC_BACKUP"' EXIT
 if [ -d .next/static ]; then cp -a .next/static/. "$STATIC_BACKUP/"; fi
-pm2 stop "$APP_NAME"
+prod_pm2 stop "$APP_NAME"
 git reset --hard "$TARGET"
 
 install_deps() {
@@ -70,7 +77,7 @@ install_deps() {
   fi
 }
 build_app() {
-  install_deps && npm run build && test -s .next/BUILD_ID
+  install_deps && npm run build && test -s .next/BUILD_ID && chmod -R a+rX .next/static
 }
 
 if ! build_app; then
@@ -78,7 +85,7 @@ if ! build_app; then
   git reset --hard "$OLD_COMMIT"
   if build_app; then
     cp -an "$STATIC_BACKUP/." .next/static/
-    pm2 restart "$APP_NAME" --update-env
+    prod_pm2 restart "$APP_NAME"
   else
     echo "Ook herstelbuild mislukt. Controleer npm/build-log. PM2 blijft gestopt."
   fi
@@ -86,7 +93,7 @@ if ! build_app; then
 fi
 cp -an "$STATIC_BACKUP/." .next/static/
 EXPECTED_BUILD="$(cat .next/BUILD_ID)"
-pm2 restart "$APP_NAME" --update-env
+prod_pm2 restart "$APP_NAME"
 
 for attempt in $(seq 1 30); do
   if curl -fsS --max-time 3 "http://127.0.0.1:$APP_PORT/" -o /dev/null; then break; fi
@@ -94,6 +101,6 @@ for attempt in $(seq 1 30); do
 done
 # A running PM2 process alone is not a successful deployment.
 POS_EXPECT_BUILD_ID="$EXPECTED_BUILD" node scripts/check-pos-assets.cjs "http://127.0.0.1:$APP_PORT/" "$PUBLIC_URL"
-pm2 save
+prod_pm2 save
 echo "Deployment gecontroleerd: $TARGET | build $EXPECTED_BUILD"
-pm2 status "$APP_NAME"
+prod_pm2 status "$APP_NAME"
