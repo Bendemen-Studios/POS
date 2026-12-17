@@ -3,7 +3,7 @@ import { useRouter } from 'next/router';
 import Link from 'next/link';
 import React from 'react';
 import OrderCorrection from '../components/OrderCorrection';
-import { getPosPurchaseReference } from '../lib/pos-purchase-reference.mjs';
+import { getPosPurchaseReference, isPosPurchase } from '../lib/pos-purchase-reference.mjs';
 
 function CoreDiagnosticsPanel() {
   const [result, setResult] = useState(null);
@@ -136,6 +136,8 @@ export default function AdminDashboard() {
   const [editingStore, setEditingStore] = useState(null);
 
   const [currentPage, setCurrentPage] = useState(1);
+  const [orderSource, setOrderSource] = useState('pos');
+  const orderInFlight = useRef(false);
   const ordersPerPage = 10;
 
   useEffect(() => {
@@ -440,10 +442,11 @@ export default function AdminDashboard() {
 
   const fetchOrders = async () => {
     const requestId = ++orderRequest.current;
+    orderInFlight.current = true;
     setOrdersLoading(true);
     setOrdersError('');
     try {
-      const res = await fetch('/api/woocommerce/orders?page=' + currentPage + '&per_page=' + ordersPerPage + '&_refresh=' + Date.now(), { cache: 'no-store' });
+      const res = await fetch('/api/woocommerce/orders?page=' + currentPage + '&source=' + orderSource + '&per_page=' + ordersPerPage + '&_refresh=' + Date.now(), { cache: 'no-store' });
       const responseText = await res.text();
       let data;
       try {
@@ -465,7 +468,7 @@ export default function AdminDashboard() {
       if (requestId === orderRequest.current) setOrdersError(err.message || 'Fout bij ophalen bestellingen.');
       return null;
     } finally {
-      if (requestId === orderRequest.current) setOrdersLoading(false);
+      if (requestId === orderRequest.current) { setOrdersLoading(false); orderInFlight.current = false; }
     }
   };
 
@@ -473,9 +476,9 @@ export default function AdminDashboard() {
   useEffect(() => {
     if (activeTab !== 'orders') return;
     fetchOrders();
-    const refreshTimer = setInterval(fetchOrders, 60000);
+    const refreshTimer = setInterval(() => { if (!orderInFlight.current) fetchOrders(); }, 60000);
     return () => { clearInterval(refreshTimer); orderRequest.current++; };
-  }, [activeTab, currentPage]);
+  }, [activeTab, currentPage, orderSource]);
 
   const handleUpdateOrderStatus = async (id, newStatus) => {
     try {
@@ -694,7 +697,7 @@ export default function AdminDashboard() {
     }
   };
 
-  const currentOrders = orders.slice(0, ordersPerPage);
+  const currentOrders = orders.filter(o => orderSource === 'all' || isPosPurchase(o) === (orderSource === 'pos')).slice(0, ordersPerPage);
 
   if (!currentUser) {
     return (
@@ -1049,7 +1052,7 @@ export default function AdminDashboard() {
               </div>
             )}
 
-            {correctingOrderId !== null && <OrderCorrection key={correctingOrderId} orderId={correctingOrderId} onClose={() => setCorrectingOrderId(null)} onSaved={() => { setCorrectingOrderId(null); fetchOrders(); }} />}
+            {correctingOrderId !== null && <OrderCorrection key={correctingOrderId} orderId={correctingOrderId} products={allCatalogProducts.length ? allCatalogProducts : products} onClose={() => setCorrectingOrderId(null)} onSaved={() => { setCorrectingOrderId(null); fetchOrders(); }} />}
             {activeTab === 'orders' && (
               <div className="bg-white rounded-lg shadow p-4 sm:p-6">
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
@@ -1059,6 +1062,7 @@ export default function AdminDashboard() {
                   </div>
                   <button onClick={fetchOrders} disabled={ordersLoading} className="bg-black disabled:opacity-50 text-white px-3 py-2 rounded text-xs font-bold">{ordersLoading ? 'LADEN...' : '↻ BESTELLINGEN VERVERSEN'}</button>
                 </div>
+                <div className="flex gap-2 mb-4">{[['pos','POS'],['online','Online'],['all','Alles']].map(([value,label]) => <button key={value} type="button" aria-pressed={orderSource === value} onClick={() => { if (value !== orderSource) { orderRequest.current++; setOrders([]); setOrderTotal(null); setOrderTotalPages(1); setCurrentPage(1); setOrderSource(value); } }} className={'rounded px-4 py-2 text-sm font-bold ' + (orderSource === value ? 'bg-red-600 text-white' : 'bg-gray-100')}>{label}</button>)}</div>
                 {ordersError && <p className="mb-3 rounded border border-red-200 bg-red-50 p-3 text-xs text-red-700">{ordersError}</p>}
                 {ordersLoading && orders.length === 0 && <p className="py-6 text-center text-xs text-gray-500">Bestellingen ophalen...</p>}
                 <div className="overflow-x-auto -mx-4 sm:mx-0">
@@ -1079,7 +1083,7 @@ export default function AdminDashboard() {
                             </select>
                           </td>
                           <td className="p-3 font-bold text-red-600">€{parseFloat(o.total || 0).toFixed(2)}</td>
-                          <td className="p-3">{o.status === 'completed' && <button type="button" className="border rounded px-2 py-1 font-bold" onClick={() => setCorrectingOrderId(o.id)}>Bewerken</button>}</td>
+                          <td className="p-3">{o.status === 'completed' && isPosPurchase(o) && <button type="button" className="border rounded px-2 py-1 font-bold" onClick={() => setCorrectingOrderId(o.id)}>Bewerken</button>}</td>
                         </tr>
                       ))}
                       {!ordersLoading && !ordersError && currentOrders.length === 0 && (
