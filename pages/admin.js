@@ -68,13 +68,8 @@ export default function AdminDashboard() {
     return [];
   });
 
-  const [orders, setOrders] = useState(() => {
-    if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem('admin_cached_orders');
-      return saved ? JSON.parse(saved) : [];
-    }
-    return [];
-  });
+  const [orders, setOrders] = useState([]);
+  const orderPageCache = useRef(new Map());
   const [ordersLoading, setOrdersLoading] = useState(false);
   const [ordersError, setOrdersError] = useState('');
   const [orderTotal, setOrderTotal] = useState(null);
@@ -177,11 +172,7 @@ export default function AdminDashboard() {
     }
   }, [stores]);
 
-  useEffect(() => {
-    if (typeof window !== 'undefined' && orders.length > 0) {
-      localStorage.setItem('admin_cached_orders', JSON.stringify(orders));
-    }
-  }, [orders]);
+  useEffect(() => { localStorage.removeItem('admin_cached_orders'); }, []);
 
   const formatAttributes = (attributes) => {
     if (!attributes || !Array.isArray(attributes) || attributes.length === 0) return '';
@@ -461,7 +452,10 @@ export default function AdminDashboard() {
       setOrders(data.orders);
       setOrderTotal(data.has_more ? null : Number(data.total ?? data.orders.length));
       setOrderTotalPages(Math.max(1, Number(data.total_pages) || 1));
-      localStorage.setItem('admin_cached_orders', JSON.stringify(data.orders));
+      const key = orderSource + ':' + currentPage;
+      orderPageCache.current.delete(key);
+      orderPageCache.current.set(key, { orders: data.orders, total: data.has_more ? null : Number(data.total ?? data.orders.length), pages: Math.max(1, Number(data.total_pages) || 1), at: Date.now() });
+      if (orderPageCache.current.size > 30) orderPageCache.current.delete(orderPageCache.current.keys().next().value);
       return data.orders;
     } catch (err) {
       console.error('Fout bij ophalen bestellingen:', err);
@@ -475,7 +469,20 @@ export default function AdminDashboard() {
   // Refresh when the orders tab is opened and keep it current while visible.
   useEffect(() => {
     if (activeTab !== 'orders') return;
-    fetchOrders();
+    const cached = orderPageCache.current.get(orderSource + ':' + currentPage);
+    if (cached) {
+      setOrders(cached.orders);
+      setOrderTotal(cached.total);
+      setOrderTotalPages(cached.pages);
+      setOrdersError('');
+      setOrdersLoading(false);
+      orderInFlight.current = false;
+    } else {
+      setOrders([]);
+      setOrderTotal(null);
+      setOrderTotalPages(1);
+    }
+    if (!cached || Date.now() - cached.at >= 30000) fetchOrders();
     const refreshTimer = setInterval(() => { if (!orderInFlight.current) fetchOrders(); }, 60000);
     return () => { clearInterval(refreshTimer); orderRequest.current++; };
   }, [activeTab, currentPage, orderSource]);
@@ -489,6 +496,7 @@ export default function AdminDashboard() {
       });
       const data = await res.json();
       if (data.success) {
+        orderPageCache.current.clear();
         alert('Status bijgewerkt!');
         fetchOrders();
       } else {
@@ -1052,7 +1060,7 @@ export default function AdminDashboard() {
               </div>
             )}
 
-            {correctingOrderId !== null && <OrderCorrection key={correctingOrderId} orderId={correctingOrderId} products={allCatalogProducts.length ? allCatalogProducts : products} onClose={() => setCorrectingOrderId(null)} onSaved={(updated) => { setCorrectingOrderId(null); if (!updated) { fetchOrders(); return; } orderRequest.current++; orderInFlight.current = false; setOrdersLoading(false); setOrders(current => current.map(o => Number(o.id) === Number(updated.id) ? { ...o, total: updated.total, status: updated.status } : o)); }} />}
+            {correctingOrderId !== null && <OrderCorrection key={correctingOrderId} orderId={correctingOrderId} products={allCatalogProducts.length ? allCatalogProducts : products} onClose={() => setCorrectingOrderId(null)} onSaved={(updated) => { setCorrectingOrderId(null); if (!updated) { fetchOrders(); return; } orderRequest.current++; orderInFlight.current = false; setOrdersLoading(false); orderPageCache.current.clear(); setOrders(current => current.map(o => Number(o.id) === Number(updated.id) ? { ...o, total: updated.total, status: updated.status } : o)); }} />}
             {activeTab === 'orders' && (
               <div className="bg-white rounded-lg shadow p-4 sm:p-6">
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
