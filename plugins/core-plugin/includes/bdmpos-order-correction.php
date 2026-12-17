@@ -319,6 +319,7 @@ function bdmpos_correct_order( WP_REST_Request $request ) {
 				$item->set_tax_status( 'none' );
 				$item->set_order_id( $id );
 			}
+			if ( $fee['id'] && $item->get_name() === $fee['name'] && wc_format_decimal( $item->get_total(), 2 ) === $fee['total'] && wc_format_decimal( $item->get_amount(), 2 ) === $fee['total'] ) { continue; }
 			$item->set_name( $fee['name'] );
 			$item->set_amount( $fee['total'] );
 			$item->set_total( $fee['total'] );
