@@ -2,7 +2,7 @@ import axios from 'axios';
 import { getWooHttpsAgent } from '../../../lib/woocommerce-transport';
 import { requireSession } from '../../../lib/session';
 import db from '../../../lib/db';
-import { getStoreCatalogExclusions, isCatalogProductVisible } from '../../../lib/catalog-exclusions';
+import { getStoreCatalogExclusions, createCatalogVisibilityFilter, isCatalogProductVisible } from '../../../lib/catalog-exclusions';
 import { fetchBdmposCatalog } from '../../../lib/bdmpos-core';
 
 const fetchWithTimeout = async (url, options = {}, timeoutMs = 7000) => {
@@ -49,7 +49,7 @@ export default async function handler(req, res) {
       const wanted = new Set(ids);
       const products = catalog.products
         .filter(product => wanted.has(Number(product.id)))
-        .filter(product => isCatalogProductVisible(product, exclusions, catalog.categories))
+        .filter(createCatalogVisibilityFilter(exclusions, catalog.categories))
         .map(product => ({
           id: Number(product.id),
           stock_quantity: product.stock_quantity ?? null,
