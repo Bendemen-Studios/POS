@@ -50,8 +50,19 @@ function bdmpos_correction_snapshot( WC_Order $order ) {
 	return $snapshot;
 }
 
+function bdmpos_is_pos_purchase( WC_Order $order ) {
+	$marked = static function ( $key ) use ( $order ) {
+		$value = $order->get_meta( $key, true );
+		return true === $value || in_array( strtolower( (string) $value ), array( 'true', 'yes', '1' ), true );
+	};
+	return $marked( '_pos_direct_checkout' ) || $marked( '_pos_offline_synced' ) ||
+		$marked( '_created_via_bendemen_pos' ) ||
+		( $order->get_meta( '_pos_store_id', true ) && ( $order->get_meta( '_pos_cashier_id', true ) || $order->get_meta( '_pos_payment_type', true ) ) ) ||
+		in_array( strtolower( $order->get_created_via() ), array( 'pos', 'bendemen-pos', 'bdmpos' ), true );
+}
+
 function bdmpos_correction_eligible( WC_Order $order ) {
-	if ( ! $order->get_meta( '_pos_store_id', true ) ) {
+	if ( ! bdmpos_is_pos_purchase( $order ) ) {
 		return bdmpos_correction_error( 'Alleen bestellingen uit de POS kunnen hier worden gecorrigeerd.' );
 	}
 	if ( ! $order->has_status( 'completed' ) || $order->get_refunds() ) {
