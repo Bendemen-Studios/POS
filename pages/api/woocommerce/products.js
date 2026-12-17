@@ -86,7 +86,7 @@ export default async function handler(req, res) {
     // Opt-in migration: when both server-only Core settings exist, use the
     // authenticated bridge. Otherwise retain the legacy WooCommerce API path.
     if (process.env.BDMPOS_CORE_URL && process.env.BDMPOS_CORE_SECRET) {
-      const coreCatalog = await fetchBdmposCatalog();
+      const coreCatalog = await fetchBdmposCatalog({ fresh: forceRefresh });
       const normalizedProducts = coreCatalog.products.map(product => ({
         ...product,
         id: Number(product.id),
@@ -111,7 +111,8 @@ export default async function handler(req, res) {
         categoryRules: exclusions.categoryRules || {},
         store_id: requestedStoreId,
         cached_at: new Date().toISOString(),
-        source: 'bdmpos-core'
+        source: 'bdmpos-core',
+        stale: Boolean(coreCatalog.stale)
       };
     }
 
@@ -294,7 +295,7 @@ export default async function handler(req, res) {
   try {
     const data = await cache.loading;
     cache.data = data;
-    cache.updatedAt = Date.now();
+    cache.updatedAt = data.stale ? 0 : Date.now();
     res.setHeader('Cache-Control', 'private, max-age=0, stale-while-revalidate=300');
     res.setHeader('X-POS-Product-Cache', 'MISS');
     return res.status(200).json(formatResponse(data));
