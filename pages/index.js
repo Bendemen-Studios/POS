@@ -1,6 +1,8 @@
 import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/router';
 import Link from 'next/link';
+import ConnectionStatus, { usePosConnection } from '../components/ConnectionStatus';
+import { checkPosConnection, getPosConnectionSnapshot } from '../lib/pos-connection.mjs';
 
 export default function POSHome() {
   const router = useRouter();
@@ -35,7 +37,8 @@ export default function POSHome() {
   const [isSyncing, setIsSyncing] = useState(false);
   const [checkoutStatus, setCheckoutStatus] = useState(null);
   const [pendingOfflineCount, setPendingOfflineCount] = useState(0);
-  const [serverOnline, setServerOnline] = useState(false);
+  const { online: serverOnline } = usePosConnection();
+  const checkoutInFlight = useRef(false);
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [selectedPaymentMethod, setSelectedPaymentMethod] = useState('sumup');
   const [paymentMethodByStore, setPaymentMethodByStore] = useState(() => { if (typeof window === 'undefined') return {}; try { return JSON.parse(localStorage.getItem('pos_payment_method_by_store') || '{}'); } catch (_) { return {}; } });
@@ -45,8 +48,6 @@ export default function POSHome() {
   const [pickupCheckout, setPickupCheckout] = useState(null);
   const [loadingPickup, setLoadingPickup] = useState(false);
   const offlineSyncInFlight = useRef(null);
-  const serverCheckState = useRef({ failures: 0, successes: 0, checking: false });
-  const serverCheckPromise = useRef(null);
   const backgroundSyncState = useRef({ running: false, lastRun: 0 });
 
   useEffect(() => { if (typeof window !== 'undefined' && customers.length > 0) localStorage.setItem('pos_cached_customers', JSON.stringify(customers)); }, [customers]);
@@ -65,66 +66,7 @@ export default function POSHome() {
   const selectPaymentMethod = method => { setSelectedPaymentMethod(method); if (!selectedStore || typeof window === 'undefined') return; const storeId = String(selectedStore.id || selectedStore.store_id || 1); setPaymentMethodByStore(prev => { const next = { ...prev, [storeId]: method }; localStorage.setItem('pos_payment_method_by_store', JSON.stringify(next)); return next; }); };
   const formatAttributes = attributes => { if (!attributes || !Array.isArray(attributes) || attributes.length === 0) return ''; return attributes.map(a => `${a.name || a.slug || 'Optie'}: ${a.option || 'Standaard'}`).join(' | '); };
   const readLocalArray = (key, fallback = []) => { try { const raw = localStorage.getItem(key); if (!raw) return fallback; const parsed = JSON.parse(raw); return Array.isArray(parsed) ? parsed : fallback; } catch (_) { return fallback; } };
-  const checkServerConnection = async (immediate = false) => {
-    if (typeof window === 'undefined') return false;
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      serverCheckState.current.failures = 3;
-      serverCheckState.current.successes = 0;
-      setServerOnline(false);
-      localStorage.setItem('pos_server_online', '0');
-      return false;
-    }
-    if (serverCheckPromise.current) return serverCheckPromise.current;
-    serverCheckPromise.current = (async () => {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3000);
-      try {
-        const res = await fetch(`${window.location.origin}/api/admin/store?_pos_health=${Date.now()}`, {
-          method: 'GET',
-          cache: 'no-store',
-          credentials: 'same-origin',
-          signal: controller.signal,
-          headers: {
-            'Cache-Control': 'no-cache, no-store, must-revalidate',
-            'Pragma': 'no-cache',
-            'X-POS-Health-Check': '1'
-          }
-        });
-        if (res.ok) {
-          let health = {};
-          try { health = await res.json(); } catch (_) {}
-          const online = health.online === true && health.database !== false;
-          if (online) {
-            serverCheckState.current.failures = 0;
-            serverCheckState.current.successes += 1;
-            if (immediate || serverCheckState.current.successes >= 2) setServerOnline(true);
-            localStorage.setItem('pos_server_online', '1');
-            return true;
-          }
-        }
-      } catch (_) {
-        // Network/timeout = server unavailable.
-      } finally {
-        clearTimeout(timer);
-      }
-      serverCheckState.current.successes = 0;
-      serverCheckState.current.failures += 1;
-      // During the initial login/page load, do not keep showing "online"
-      // while waiting for three polling failures. A failed health check is
-      // enough to establish the initial server state. During normal operation
-      // we keep the existing 3-failure debounce to avoid false offline flicker.
-      if (immediate || serverCheckState.current.failures >= 3) {
-        setServerOnline(false);
-        localStorage.setItem('pos_server_online', '0');
-      }
-      return false;
-    })();
-    try {
-      return await serverCheckPromise.current;
-    } finally {
-      serverCheckPromise.current = null;
-    }
-  };
+  const checkServerConnection = checkPosConnection;
   const fetchWithServerCheck = async (url, options = {}, timeout = 10000) => { const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), timeout); try { return await fetch(url, { ...options, cache: 'no-store', signal: controller.signal, headers: { ...(options.headers || {}), 'Cache-Control': 'no-cache, no-store, must-revalidate' } }); } finally { clearTimeout(timer); } };
   const parsePaymentMethods = pm => { let methods = { sumup: true, manual_pin: true, cash: true }; if (!pm) return methods; if (typeof pm === 'string') { try { methods = JSON.parse(pm); } catch (_) {} } else if (typeof pm === 'object') methods = { ...methods, ...pm }; return methods; };
   const handleSelectStore = (store, shouldCloseModal = true) => { if (!store) return; const parsedMethods = parsePaymentMethods(store.payment_methods); const storeData = { id: store.id || store.store_id || 1, store_id: store.id || store.store_id || 1, name: store.store_name || store.name || 'Ons Winkeltje', store_name: store.store_name || store.name || 'Ons Winkeltje', location: store.address || store.location || '', address: store.address || store.location || '', pickup_id: store.pickup_id || null, terminal_id: store.terminal_id || null, payment_methods: parsedMethods, cached_at: Date.now() }; setSelectedStore(storeData); localStorage.setItem('selectedStore', JSON.stringify(storeData)); localStorage.setItem('pos_selected_store', JSON.stringify(storeData)); if (shouldCloseModal) setShowStoreModal(false); };
@@ -165,7 +107,7 @@ export default function POSHome() {
           if (isManualClick) alert('Er staan geen offline bestellingen in de wachtrij.');
           return;
         }
-        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+        if (!await checkPosConnection()) return;
 
         const getQueueIdentity = (order) => String(
           order?.clientOrderId ||
@@ -284,45 +226,11 @@ export default function POSHome() {
   };
   useEffect(() => { let stopped = false; let syncTimer = null; let fullSyncTimer = null; const backgroundSync = async (force = false) => { if (stopped || backgroundSyncState.current.running) return; if (typeof navigator !== 'undefined' && navigator.onLine === false) { effectCallbacks.current.checkOfflineQueue?.(); return; } const now = Date.now(); if (!force && now - backgroundSyncState.current.lastRun < 4000) return; backgroundSyncState.current.running = true; backgroundSyncState.current.lastRun = now; try { const hasOfflineOrders = readLocalArray('pos_offline_orders').length > 0; if (hasOfflineOrders) { await effectCallbacks.current.triggerOfflineSync?.(false); } if (!stopped && !hasOfflineOrders && force && await effectCallbacks.current.checkServerConnection?.()) { await Promise.allSettled([effectCallbacks.current.fetchProducts?.(), effectCallbacks.current.fetchCustomers?.(), effectCallbacks.current.fetchUsersAsCustomers?.(), effectCallbacks.current.fetchPickupOrders?.(), effectCallbacks.current.fetchStores?.()]); } } catch (err) { console.warn('[AUTO SYNC] achtergrond-sync mislukt:', err); } finally { backgroundSyncState.current.running = false; } }; const syncOfflineQueueOnly = async () => { if (stopped) return; if (!readLocalArray('pos_offline_orders').length) return; if (typeof navigator !== 'undefined' && navigator.onLine === false) return; try { const online = await effectCallbacks.current.checkServerConnection?.(); if (online) await effectCallbacks.current.triggerOfflineSync?.(false); } catch (err) { console.warn('[AUTO OFFLINE QUEUE] sync mislukt:', err); } }; const syncAllOfflineQueues = async () => { try { await syncOfflineQueueOnly(); await effectCallbacks.current.syncOfflinePickupActions?.(); } catch (err) { console.warn('[AUTO QUEUE] sync mislukt:', err); } }; backgroundSync(true); syncTimer = setInterval(syncAllOfflineQueues, 5000); fullSyncTimer = setInterval(() => backgroundSync(true), 300000); const wake = () => { if (!document.hidden) backgroundSync(true); }; const online = () => syncAllOfflineQueues(); const offlineOrderAdded = () => { if (!stopped) syncAllOfflineQueues(); }; window.addEventListener('online', online); window.addEventListener('focus', wake); window.addEventListener('pos:offline-order-added', offlineOrderAdded); document.addEventListener('visibilitychange', wake); return () => { stopped = true; clearInterval(syncTimer); clearInterval(fullSyncTimer); window.removeEventListener('online', online); window.removeEventListener('focus', wake); window.removeEventListener('pos:offline-order-added', offlineOrderAdded); document.removeEventListener('visibilitychange', wake); }; }, []);
   useEffect(() => {
-    let stopped = false;
-    const pollServerStatus = async () => {
-      if (stopped) return;
-      const online = await effectCallbacks.current.checkServerConnection?.();
-      // Server recovery is the authoritative trigger for the offline queue.
-      // Do not rely only on the browser's "online" event: the internet can
-      // stay online while the POS server itself was temporarily down.
-      if (online && readLocalArray('pos_offline_orders').length > 0) {
-        try {
-          await effectCallbacks.current.triggerOfflineSync?.(false);
-        } catch (err) {
-          console.warn('[SERVER RECOVERY] offline queue sync mislukt:', err);
-        }
-      }
-    };
-    // Check the real POS server immediately when the POS opens. This avoids
-    // showing the browser's navigator.onLine state as "server online" while
-    // the actual Next.js server is unreachable.
-    // Perform a real POS-server health check immediately on startup.
-    // navigator.onLine only tells us that the device has internet access;
-    // the health endpoint tells us whether the actual POS server is reachable.
-    effectCallbacks.current.checkServerConnection?.(true);
-    const timer = setInterval(pollServerStatus, 2000);
-    const online = () => pollServerStatus();
-    const offline = () => {
-      serverCheckState.current.failures = 3;
-      serverCheckState.current.successes = 0;
-      setServerOnline(false);
-      localStorage.setItem('pos_server_online', '0');
-    };
-    window.addEventListener('online', online);
-    window.addEventListener('offline', offline);
-    return () => {
-      stopped = true;
-      clearInterval(timer);
-      window.removeEventListener('online', online);
-      window.removeEventListener('offline', offline);
-    };
-  }, []);
+    if (!serverOnline || !currentUser || !selectedStore) return;
+    if (readLocalArray('pos_offline_orders').length) {
+      effectCallbacks.current.triggerOfflineSync?.(false)?.catch(error => console.warn('[SERVER RECOVERY]', error));
+    }
+  }, [serverOnline, currentUser?.id, selectedStore?.id]);
 
   const checkOfflineQueue = () => setPendingOfflineCount(readLocalArray('pos_offline_orders').length);
   useEffect(() => {
@@ -547,6 +455,8 @@ export default function POSHome() {
   const processSumUpPayment = async (amount, storeId) => { const res = await fetchWithServerCheck('/api/sumup/proxy?action=pay', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ totalAmount: amount, storeId }) }); const data = await res.json(); if (!res.ok || !data.success) throw new Error(data.error || 'SumUp weigert de betaling.'); return data; };
   const handleInitiatePayment = () => { if (selectedPaymentMethod === 'cash' && cashGivenFloat < finalTotal) { alert('Het ingegeven contante bedrag is lager dan het totaalbedrag.'); return; } if (selectedPaymentMethod === 'sumup' && finalTotal < 1) { alert('❌ SumUp betalingen moeten minimaal €1,00 zijn.'); return; } if (selectedPaymentMethod === 'manual_pin') { setShowPaymentModal(false); setShowManualPinConfirm(true); return; } executeCheckout(); };
   const executeCheckout = async () => {
+    if (checkoutInFlight.current) return;
+    checkoutInFlight.current = true;
     setShowPaymentModal(false);
     setShowManualPinConfirm(false);
     setLoading(true);
@@ -558,6 +468,7 @@ export default function POSHome() {
       } catch (sumupErr) {
         alert(`❌ SumUp Betaling Mislukt:\n\n${sumupErr.message}\n\nDe bestelling is GEANNULEERD en niet aangemaakt.`);
         setLoading(false);
+        checkoutInFlight.current = false;
         return;
       }
     }
@@ -613,7 +524,14 @@ export default function POSHome() {
     };
 
     let preserveCartOnCheckoutError = false;
+    let queuedLocally = false;
     try {
+      // A paid sale must survive a browser reload even before its first POST.
+      localStorage.setItem(pendingCheckoutKey, JSON.stringify({ clientOrderId, orderPayload }));
+      const status = getPosConnectionSnapshot();
+      if (navigator.onLine === false || status.status === 'offline' || (status.status === 'checking' && !await checkPosConnection())) {
+        throw new Error('POS-server offline');
+      }
       // Give the direct checkout enough time to finish the WooCommerce call.
       // The backend itself allows up to 15s for WooCommerce, plus its
       // idempotency/existing-order checks.
@@ -624,15 +542,14 @@ export default function POSHome() {
           'Idempotency-Key': clientOrderId
         },
         body: JSON.stringify(orderPayload)
-      }, 95000);
+      }, 3500);
 
       let data = {};
       try { data = await res.json(); } catch (_) {}
 
       if (res.ok && data.success) {
         localStorage.removeItem(pendingCheckoutKey);
-        setServerOnline(true);
-        localStorage.setItem('pos_server_online', '1');
+        checkPosConnection(true);
         const changeText = selectedPaymentMethod === 'cash' && changeDue > 0
           ? ` (Wisselgeld: €${changeDue.toFixed(2)})`
           : '';
@@ -661,8 +578,7 @@ export default function POSHome() {
         } catch (_) {}
         // HTTP responses prove the POS server is reachable. Do not put a
         // genuine application error into the offline queue.
-        setServerOnline(true);
-        localStorage.setItem('pos_server_online', '1');
+        checkPosConnection(true);
         setCheckoutStatus({
           success: false,
           message: `❌ Er is iets fout gegaan. Probeer de bestelling zo opnieuw af te rekenen. Kom je er niet uit? Haal iemand zoals de manager of iemand van de technische dienst.${changeText}`
@@ -681,18 +597,25 @@ export default function POSHome() {
         const offlineQueue = readLocalArray('pos_offline_orders');
         // Never enqueue the same clientOrderId twice.
         const alreadyQueued = offlineQueue.some(order => String(order.clientOrderId || '') === clientOrderId);
-        if (!alreadyQueued) {
-          offlineQueue.push(orderPayload);
-          localStorage.setItem('pos_offline_orders', JSON.stringify(offlineQueue));
+        try {
+          if (!alreadyQueued) {
+            offlineQueue.push(orderPayload);
+            localStorage.setItem('pos_offline_orders', JSON.stringify(offlineQueue));
+          }
+          queuedLocally = true;
+          // Do not reuse this sale ID for the next identical basket.
+          localStorage.removeItem(pendingCheckoutKey);
+          setPendingOfflineCount(offlineQueue.length);
+          const offline = getPosConnectionSnapshot().status === 'offline' || navigator.onLine === false;
+          setCheckoutStatus({ success: true, message: offline ? `⚠️ Offline opgeslagen. Bestelling wordt automatisch verwerkt.${changeText}` : `Bestelling veilig opgeslagen; verwerking loopt. U kunt doorgaan.${changeText}` });
+          checkPosConnection(true);
+        } catch (storageError) {
+          preserveCartOnCheckoutError = true;
+          setCheckoutStatus({ success: false, message: 'Bestelling kon niet lokaal worden opgeslagen. Winkelmand blijft behouden. Vraag de manager om hulp; betaal niet opnieuw.' });
         }
-        setPendingOfflineCount(offlineQueue.length);
-        window.dispatchEvent(new CustomEvent('pos:offline-order-added'));
-        setCheckoutStatus({
-          success: true,
-          message: `⚠️ Server is Offline, Bestelling wordt automatisch verwerkt. U kunt gewoon doorgaan.${changeText}`
-        });
       }
     } finally {
+      checkoutInFlight.current = false;
       if (!preserveCartOnCheckoutError) {
       setCompletedOrderForReceipt({
         order: orderPayload,
@@ -719,9 +642,10 @@ export default function POSHome() {
       // health-check round trip: the checkout request just proved the API was
       // reachable (or the order was safely queued below). Keep this work
       // detached from the checkout UI so the cashier never needs a reload.
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      if (queuedLocally) {
         checkOfflineQueue();
-      } else {
+        window.dispatchEvent(new CustomEvent('pos:offline-order-added'));
+      } else if (getPosConnectionSnapshot().online) {
         triggerOfflineSync(false).catch(err =>
           console.warn('[POST-PURCHASE SYNC] offline queue:', err)
         );
@@ -759,7 +683,7 @@ export default function POSHome() {
   // Long-lived effects read current callbacks without restarting timers on every render.
 
 
-  return (<div className="min-h-screen bg-gray-100 flex flex-col relative"><header className="bg-black text-white p-3 sm:p-4 flex flex-col md:flex-row justify-between items-center gap-3 shadow-md z-10"><div className="flex flex-wrap items-center gap-2 justify-center md:justify-start w-full md:w-auto"><span className="font-bold text-lg sm:text-xl tracking-wider">BDM POS</span><button onClick={() => setShowStoreModal(true)} className="text-xs bg-red-600 hover:bg-red-700 text-white px-2.5 py-1 rounded font-bold uppercase flex items-center space-x-1 shadow-sm transition"><span>📍</span><span className="truncate max-w-[120px] sm:max-w-none">{storeDisplayName}</span></button>{currentUser && <span className="text-[11px] sm:text-xs bg-gray-800 text-gray-300 px-2 py-1 rounded">{currentUser.username} ({currentUser.role})</span>}<span className={`text-[10px] font-bold px-2 py-1 rounded ${serverOnline ? 'bg-green-600' : 'bg-gray-700'}`}>{serverOnline ? '● SERVER ONLINE' : '● LOKALE MODUS'}</span>{pendingOfflineCount > 0 && <button onClick={() => triggerOfflineSync(true)} title="Klik om direct te synchroniseren of te wissen" className="text-[10px] bg-yellow-500 hover:bg-yellow-400 text-black font-extrabold px-2.5 py-1 rounded-full transition flex items-center space-x-1 shadow animate-pulse cursor-pointer"><span>⚠️ {pendingOfflineCount} Offline</span></button>}</div><div className="flex flex-wrap items-center gap-2 justify-center md:justify-end w-full md:w-auto"><button onClick={() => setActiveTab('pos')} className={`px-3 py-1.5 rounded text-xs font-bold transition ${activeTab === 'pos' ? 'bg-red-600 text-white' : 'bg-gray-800 text-gray-300 hover:bg-gray-700'}`}>🛒 Kassa</button><button onClick={() => { setActiveTab('pickup'); fetchPickupOrders(); }} className={`px-3 py-1.5 rounded text-xs font-bold transition flex items-center space-x-1 ${activeTab === 'pickup' ? 'bg-red-600 text-white' : 'bg-gray-800 text-gray-300 hover:bg-gray-700'}`}>📦 Afhaalbalie {filteredPickupOrders.length > 0 && <span className="bg-white text-black px-1.5 py-0.2 rounded-full text-[10px] font-bold">{filteredPickupOrders.length}</span>}</button><button onClick={handleSyncData} disabled={isSyncing} className="bg-gray-800 hover:bg-gray-700 text-white px-3 py-1.5 rounded text-xs font-semibold transition">{isSyncing ? '⏳ Syncing...' : '🔄 Sync'}</button>{(currentUser.role === 'admin' || currentUser.role === 'super_admin') && <Link href="/admin"><button className="bg-gray-800 hover:bg-gray-700 text-white px-3 py-1.5 rounded text-xs font-semibold transition">⚙️ Admin</button></Link>}<button onClick={handleLogout} className="bg-red-700 hover:bg-red-800 text-white px-3 py-1.5 rounded text-xs font-semibold transition">🚪 Loguit</button></div></header>{activeTab === 'pickup' ? (<div className="flex-1 p-3 sm:p-6 max-w-6xl mx-auto w-full"><div className="bg-white rounded-lg shadow p-4 sm:p-6 space-y-4"><div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 pb-4 border-b"><div><h2 className="text-base sm:text-lg font-bold">📦 Lokale Afhaalbestellingen</h2><p className="text-xs text-gray-500">Overzicht gekoppeld aan: <span className="font-bold text-red-600">{storeDisplayName}</span></p></div><button onClick={fetchPickupOrders} disabled={loadingPickup} className="bg-black hover:bg-gray-800 text-white text-xs font-bold px-4 py-2 rounded transition w-full sm:w-auto">{loadingPickup ? '⏳ Laden...' : '🔄 Verversen'}</button></div><div className="overflow-x-auto -mx-4 sm:mx-0"><table className="w-full text-left text-xs divide-y min-w-[600px]"><thead><tr className="bg-gray-50"><th className="p-3">Order ID</th><th className="p-3">Klant</th><th className="p-3">Afhaallocatie</th><th className="p-3">Artikelen</th><th className="p-3">Totaal</th><th className="p-3 text-right">Actie</th></tr></thead><tbody className="divide-y">{filteredPickupOrders.length === 0 ? <tr><td colSpan="6" className="p-8 text-center text-gray-400">{loadingPickup ? 'Bestellingen ophalen...' : 'Geen openstaande afhaalbestellingen voor deze locatie.'}</td></tr> : filteredPickupOrders.map(order => { const shipping = order.shipping_lines?.[0]; const location = shipping?.meta_data?.find(m => m.key === 'Pickup Location' || m.key === 'location')?.value || shipping?.method_title || 'Lokale Afhaling'; return <tr key={order.id} className="hover:bg-gray-50"><td className="p-3 font-bold">#{order.number || order.id}</td><td className="p-3 font-medium">{order.billing?.first_name} {order.billing?.last_name}<div className="text-[10px] text-gray-400">{order.billing?.email}</div></td><td className="p-3 text-gray-700 font-semibold">📍 {location}</td><td className="p-3 text-gray-600 max-w-xs truncate">{order.line_items?.map(item => `${item.quantity}x ${item.name}`).join(', ')}</td><td className="p-3 font-bold text-red-600">€{parseFloat(order.total || 0).toFixed(2)}</td><td className="p-3 text-right"><button onClick={() => setPickupCheckout(order)} className="bg-green-600 hover:bg-green-700 text-white font-bold px-3 py-2 rounded text-xs uppercase shadow-sm">Afrekenen</button></td></tr>; })}</tbody></table></div></div></div>) : (<div className="flex-1 flex flex-col lg:flex-row p-3 sm:p-4 gap-4 overflow-hidden"><div className="w-full lg:w-3/5 flex flex-col bg-white rounded-lg shadow p-3 sm:p-4"><div className="flex space-x-2 mb-3"><input type="text" placeholder="Zoek producten op naam..." value={searchQuery} onChange={e => setSearchQuery(e.target.value)} className="flex-1 p-2.5 sm:p-2 border border-gray-300 rounded focus:outline-none focus:ring-2 focus:ring-black text-sm"/><button onClick={() => setShowCustomModal(true)} className="bg-black hover:bg-gray-800 text-white font-bold px-3 py-2 rounded text-xs whitespace-nowrap transition">+ Custom</button></div><div className="flex space-x-2 overflow-x-auto pb-3 mb-3 border-b no-scrollbar"><button onClick={() => setSelectedCategory('ALL')} className={`px-3 sm:px-4 py-2 rounded text-xs font-bold whitespace-nowrap transition ${selectedCategory === 'ALL' ? 'bg-black text-white' : 'bg-gray-100 text-gray-800 hover:bg-gray-200'}`}>📦 Alles ({activeProducts.length})</button>{categoriesList.map(cat => <button key={cat.id} onClick={() => setSelectedCategory(cat.id)} className={`px-3 sm:px-4 py-2 rounded text-xs font-bold whitespace-nowrap transition ${selectedCategory === cat.id ? 'bg-red-600 text-white' : 'bg-gray-100 text-gray-800 hover:bg-gray-200'}`}>{cat.name} ({cat.count})</button>)}</div><div className="flex-1 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3 max-h-[calc(100vh-280px)]">{filteredProducts.map(product => { const imageUrl = product.images?.length ? product.images[0].src : null; const vars = Array.isArray(product.variations_data) && product.variations_data.length ? product.variations_data : (Array.isArray(product.variations) && typeof product.variations[0] === 'object' ? product.variations : []); const zero = parseFloat(product.price || 0) === 0; const stock = product.stock_quantity; return <div key={product.id} onClick={() => handleProductClick(product)} className="bg-gray-50 border border-gray-200 rounded-lg p-2 flex flex-col justify-between cursor-pointer hover:border-black transition shadow-sm hover:shadow relative z-0"><div><div className="w-full aspect-square bg-gray-200 rounded mb-2 overflow-hidden flex items-center justify-center relative">{imageUrl ? <img src={imageUrl} alt={product.name} className="w-full h-full object-cover" /> : <span className="text-gray-400 text-xs font-bold">GEEN FOTO</span>}{vars.length > 0 && <span className="absolute top-2 right-2 bg-black text-white text-[9px] font-bold px-1.5 py-0.5 rounded uppercase z-1 shadow">Variaties</span>}{stock !== null && <span key={`${product.id}-${stock}`} className={`absolute bottom-1 right-1 text-[10px] px-1.5 py-0.5 rounded font-bold ${stock <= 0 ? 'bg-red-600 text-white' : 'bg-black text-white'} animate-[pulse_1s_ease-in-out_3] motion-reduce:animate-none`}>{stock}</span>}</div><h3 className="font-semibold text-xs line-clamp-2">{product.name}</h3></div><div className="mt-2 flex justify-between items-center"><span className="text-[10px] text-gray-500 font-bold uppercase truncate max-w-[70px]">{getProductCategory(product)}</span><span className="font-bold text-xs sm:text-sm text-red-600">{zero ? 'Open' : `€${parseFloat(product.price || 0).toFixed(2)}`}</span></div></div>; })}</div></div><div className="w-full lg:w-2/5 flex flex-col bg-white rounded-lg shadow p-3 sm:p-4 justify-between"><div><h2 className="text-base sm:text-lg font-bold mb-3 border-b pb-2">Huidige Bestelling</h2><div className="mb-3 bg-gray-50 p-2 rounded border"><label className="text-xs font-bold text-gray-600 block mb-1">Gekoppelde Klant:</label>{selectedCustomer ? <div className="flex justify-between items-center text-sm"><div><span className="font-semibold text-black block">{selectedCustomer.first_name} {selectedCustomer.last_name || ''}</span><span className="text-[11px] text-gray-500 block">{selectedCustomer.email}</span></div><button onClick={() => { setSelectedCustomer(null); setPointsToRedeem(0); setRedeemedDiscount(0); }} className="text-red-500 text-xs underline">Ontkoppel</button></div> : <div><input type="text" placeholder="Zoek klant of medewerker..." value={customerSearch} onChange={e => setCustomerSearch(e.target.value)} className="w-full p-1.5 text-xs border rounded mb-1" />{customerSearch && <div className="max-h-28 overflow-y-auto bg-white border rounded">{filteredCustomers.slice(0, 6).map(customer => <div key={customer.id} onClick={() => { setSelectedCustomer(customer); setCustomerSearch(''); }} className="p-1.5 text-xs hover:bg-gray-100 cursor-pointer border-b last:border-b-0"><div className="font-bold">{customer.first_name} {customer.last_name || ''}</div><div className="text-[10px] text-gray-500">{customer.email}{(customer.username || customer.user_login) && ` · @${customer.username || customer.user_login}`}</div></div>)}</div>}</div>}</div><div className="overflow-y-auto max-h-36 sm:max-h-44 mb-3 divide-y">{!cart.length ? <p className="text-gray-400 text-sm text-center py-4">Geen artikelen in winkelmand</p> : cart.map(item => <div key={item.id} className="py-2 flex justify-between items-center text-xs sm:text-sm"><div className="pr-2"><div className="font-medium">{item.name}</div><div className="text-[11px] text-gray-500">€{parseFloat(item.price).toFixed(2)} x {item.quantity}</div></div><div className="flex items-center space-x-1.5 shrink-0"><button onClick={() => updateQuantity(item.id, -1)} className="w-6 h-6 bg-gray-200 rounded font-bold flex items-center justify-center">-</button><span className="w-5 text-center">{item.quantity}</span><button onClick={() => updateQuantity(item.id, 1)} className="w-6 h-6 bg-gray-200 rounded font-bold flex items-center justify-center">+</button></div></div>)}</div><div className="border-t pt-2 space-y-2 text-xs"><div className="flex justify-between items-center"><span className="font-semibold">Korting / Voucher:</span><select value={discountType} onChange={e => setDiscountType(e.target.value)} className="border p-1 rounded text-xs"><option value="none">Geen</option><option value="percentage">Percentage (%)</option><option value="fixed">Vast Bedrag (€)</option></select></div>{discountType !== 'none' && <input type="number" placeholder={discountType === 'percentage' ? 'Voer % in' : 'Voer bedrag in'} value={discountValue} onChange={e => setDiscountValue(e.target.value)} className="w-full p-1.5 border rounded text-xs" />}<div className="bg-gray-50 p-2 rounded border"><span className="font-semibold block mb-1">Punten Inwisselen (100 pnt = €5):</span><div className="flex space-x-2"><input type="number" min="0" placeholder="Punten" value={pointsToRedeem} onChange={e => setPointsToRedeem(e.target.value)} className="flex-1 p-1.5 border rounded text-xs" /><button onClick={handleRedeemPoints} className="bg-black text-white px-3 py-1.5 rounded text-xs font-semibold">Wissel</button></div></div></div></div><div className="border-t pt-3 mt-2"><div className="flex justify-between text-xs sm:text-sm mb-1"><span>Subtotaal:</span><span>€{subtotal.toFixed(2)}</span></div>{totalDiscount > 0 && <div className="flex justify-between text-xs sm:text-sm text-red-600 mb-1"><span>Korting:</span><span>-€{totalDiscount.toFixed(2)}</span></div>}<div className="flex justify-between text-base sm:text-lg font-bold mb-3"><span>Totaal:</span><span>€{finalTotal.toFixed(2)}</span></div>{selectedCustomer && <div className="text-[11px] text-green-600 mb-2 font-medium">✨ Deze bestelling levert {(Math.floor(finalTotal) + (Math.round((finalTotal - Math.floor(finalTotal)) * 100) >= 51 ? 1 : 0))} punten op voor {selectedCustomer.first_name || selectedCustomer.username}.</div>}{checkoutStatus && <div className={`p-2 rounded text-xs mb-2 ${checkoutStatus.success ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}`}>{checkoutStatus.message}</div>}<button onClick={handleOpenPaymentModal} disabled={loading || !cart.length} className="w-full bg-red-600 hover:bg-red-700 disabled:bg-gray-300 text-white font-bold py-3 rounded transition text-xs sm:text-sm uppercase tracking-wider">{loading ? '⏳ Bezig met afrekenen...' : `Afrekenen (€${finalTotal.toFixed(2)})`}</button></div></div></div>)}
+  return (<div className="min-h-screen bg-gray-100 flex flex-col relative"><header className="bg-black text-white p-3 sm:p-4 flex flex-col md:flex-row justify-between items-center gap-3 shadow-md z-10"><div className="flex flex-wrap items-center gap-2 justify-center md:justify-start w-full md:w-auto"><span className="font-bold text-lg sm:text-xl tracking-wider">BDM POS</span><button onClick={() => setShowStoreModal(true)} className="text-xs bg-red-600 hover:bg-red-700 text-white px-2.5 py-1 rounded font-bold uppercase flex items-center space-x-1 shadow-sm transition"><span>📍</span><span className="truncate max-w-[120px] sm:max-w-none">{storeDisplayName}</span></button>{currentUser && <span className="text-[11px] sm:text-xs bg-gray-800 text-gray-300 px-2 py-1 rounded">{currentUser.username} ({currentUser.role})</span>}<ConnectionStatus dark />{pendingOfflineCount > 0 && <button onClick={() => triggerOfflineSync(true)} title="Klik om direct te synchroniseren of te wissen" className="text-[10px] bg-yellow-500 hover:bg-yellow-400 text-black font-extrabold px-2.5 py-1 rounded-full transition flex items-center space-x-1 shadow animate-pulse cursor-pointer"><span>⚠️ {pendingOfflineCount} Offline</span></button>}</div><div className="flex flex-wrap items-center gap-2 justify-center md:justify-end w-full md:w-auto"><button onClick={() => setActiveTab('pos')} className={`px-3 py-1.5 rounded text-xs font-bold transition ${activeTab === 'pos' ? 'bg-red-600 text-white' : 'bg-gray-800 text-gray-300 hover:bg-gray-700'}`}>🛒 Kassa</button><button onClick={() => { setActiveTab('pickup'); fetchPickupOrders(); }} className={`px-3 py-1.5 rounded text-xs font-bold transition flex items-center space-x-1 ${activeTab === 'pickup' ? 'bg-red-600 text-white' : 'bg-gray-800 text-gray-300 hover:bg-gray-700'}`}>📦 Afhaalbalie {filteredPickupOrders.length > 0 && <span className="bg-white text-black px-1.5 py-0.2 rounded-full text-[10px] font-bold">{filteredPickupOrders.length}</span>}</button><button onClick={handleSyncData} disabled={isSyncing} className="bg-gray-800 hover:bg-gray-700 text-white px-3 py-1.5 rounded text-xs font-semibold transition">{isSyncing ? '⏳ Syncing...' : '🔄 Sync'}</button>{(currentUser.role === 'admin' || currentUser.role === 'super_admin') && <Link href="/admin"><button className="bg-gray-800 hover:bg-gray-700 text-white px-3 py-1.5 rounded text-xs font-semibold transition">⚙️ Admin</button></Link>}<button onClick={handleLogout} className="bg-red-700 hover:bg-red-800 text-white px-3 py-1.5 rounded text-xs font-semibold transition">🚪 Loguit</button></div></header>{activeTab === 'pickup' ? (<div className="flex-1 p-3 sm:p-6 max-w-6xl mx-auto w-full"><div className="bg-white rounded-lg shadow p-4 sm:p-6 space-y-4"><div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 pb-4 border-b"><div><h2 className="text-base sm:text-lg font-bold">📦 Lokale Afhaalbestellingen</h2><p className="text-xs text-gray-500">Overzicht gekoppeld aan: <span className="font-bold text-red-600">{storeDisplayName}</span></p></div><button onClick={fetchPickupOrders} disabled={loadingPickup} className="bg-black hover:bg-gray-800 text-white text-xs font-bold px-4 py-2 rounded transition w-full sm:w-auto">{loadingPickup ? '⏳ Laden...' : '🔄 Verversen'}</button></div><div className="overflow-x-auto -mx-4 sm:mx-0"><table className="w-full text-left text-xs divide-y min-w-[600px]"><thead><tr className="bg-gray-50"><th className="p-3">Order ID</th><th className="p-3">Klant</th><th className="p-3">Afhaallocatie</th><th className="p-3">Artikelen</th><th className="p-3">Totaal</th><th className="p-3 text-right">Actie</th></tr></thead><tbody className="divide-y">{filteredPickupOrders.length === 0 ? <tr><td colSpan="6" className="p-8 text-center text-gray-400">{loadingPickup ? 'Bestellingen ophalen...' : 'Geen openstaande afhaalbestellingen voor deze locatie.'}</td></tr> : filteredPickupOrders.map(order => { const shipping = order.shipping_lines?.[0]; const location = shipping?.meta_data?.find(m => m.key === 'Pickup Location' || m.key === 'location')?.value || shipping?.method_title || 'Lokale Afhaling'; return <tr key={order.id} className="hover:bg-gray-50"><td className="p-3 font-bold">#{order.number || order.id}</td><td className="p-3 font-medium">{order.billing?.first_name} {order.billing?.last_name}<div className="text-[10px] text-gray-400">{order.billing?.email}</div></td><td className="p-3 text-gray-700 font-semibold">📍 {location}</td><td className="p-3 text-gray-600 max-w-xs truncate">{order.line_items?.map(item => `${item.quantity}x ${item.name}`).join(', ')}</td><td className="p-3 font-bold text-red-600">€{parseFloat(order.total || 0).toFixed(2)}</td><td className="p-3 text-right"><button onClick={() => setPickupCheckout(order)} className="bg-green-600 hover:bg-green-700 text-white font-bold px-3 py-2 rounded text-xs uppercase shadow-sm">Afrekenen</button></td></tr>; })}</tbody></table></div></div></div>) : (<div className="flex-1 flex flex-col lg:flex-row p-3 sm:p-4 gap-4 overflow-hidden"><div className="w-full lg:w-3/5 flex flex-col bg-white rounded-lg shadow p-3 sm:p-4"><div className="flex space-x-2 mb-3"><input type="text" placeholder="Zoek producten op naam..." value={searchQuery} onChange={e => setSearchQuery(e.target.value)} className="flex-1 p-2.5 sm:p-2 border border-gray-300 rounded focus:outline-none focus:ring-2 focus:ring-black text-sm"/><button onClick={() => setShowCustomModal(true)} className="bg-black hover:bg-gray-800 text-white font-bold px-3 py-2 rounded text-xs whitespace-nowrap transition">+ Custom</button></div><div className="flex space-x-2 overflow-x-auto pb-3 mb-3 border-b no-scrollbar"><button onClick={() => setSelectedCategory('ALL')} className={`px-3 sm:px-4 py-2 rounded text-xs font-bold whitespace-nowrap transition ${selectedCategory === 'ALL' ? 'bg-black text-white' : 'bg-gray-100 text-gray-800 hover:bg-gray-200'}`}>📦 Alles ({activeProducts.length})</button>{categoriesList.map(cat => <button key={cat.id} onClick={() => setSelectedCategory(cat.id)} className={`px-3 sm:px-4 py-2 rounded text-xs font-bold whitespace-nowrap transition ${selectedCategory === cat.id ? 'bg-red-600 text-white' : 'bg-gray-100 text-gray-800 hover:bg-gray-200'}`}>{cat.name} ({cat.count})</button>)}</div><div className="flex-1 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3 max-h-[calc(100vh-280px)]">{filteredProducts.map(product => { const imageUrl = product.images?.length ? product.images[0].src : null; const vars = Array.isArray(product.variations_data) && product.variations_data.length ? product.variations_data : (Array.isArray(product.variations) && typeof product.variations[0] === 'object' ? product.variations : []); const zero = parseFloat(product.price || 0) === 0; const stock = product.stock_quantity; return <div key={product.id} onClick={() => handleProductClick(product)} className="bg-gray-50 border border-gray-200 rounded-lg p-2 flex flex-col justify-between cursor-pointer hover:border-black transition shadow-sm hover:shadow relative z-0"><div><div className="w-full aspect-square bg-gray-200 rounded mb-2 overflow-hidden flex items-center justify-center relative">{imageUrl ? <img src={imageUrl} alt={product.name} className="w-full h-full object-cover" /> : <span className="text-gray-400 text-xs font-bold">GEEN FOTO</span>}{vars.length > 0 && <span className="absolute top-2 right-2 bg-black text-white text-[9px] font-bold px-1.5 py-0.5 rounded uppercase z-1 shadow">Variaties</span>}{stock !== null && <span key={`${product.id}-${stock}`} className={`absolute bottom-1 right-1 text-[10px] px-1.5 py-0.5 rounded font-bold ${stock <= 0 ? 'bg-red-600 text-white' : 'bg-black text-white'} animate-[pulse_1s_ease-in-out_3] motion-reduce:animate-none`}>{stock}</span>}</div><h3 className="font-semibold text-xs line-clamp-2">{product.name}</h3></div><div className="mt-2 flex justify-between items-center"><span className="text-[10px] text-gray-500 font-bold uppercase truncate max-w-[70px]">{getProductCategory(product)}</span><span className="font-bold text-xs sm:text-sm text-red-600">{zero ? 'Open' : `€${parseFloat(product.price || 0).toFixed(2)}`}</span></div></div>; })}</div></div><div className="w-full lg:w-2/5 flex flex-col bg-white rounded-lg shadow p-3 sm:p-4 justify-between"><div><h2 className="text-base sm:text-lg font-bold mb-3 border-b pb-2">Huidige Bestelling</h2><div className="mb-3 bg-gray-50 p-2 rounded border"><label className="text-xs font-bold text-gray-600 block mb-1">Gekoppelde Klant:</label>{selectedCustomer ? <div className="flex justify-between items-center text-sm"><div><span className="font-semibold text-black block">{selectedCustomer.first_name} {selectedCustomer.last_name || ''}</span><span className="text-[11px] text-gray-500 block">{selectedCustomer.email}</span></div><button onClick={() => { setSelectedCustomer(null); setPointsToRedeem(0); setRedeemedDiscount(0); }} className="text-red-500 text-xs underline">Ontkoppel</button></div> : <div><input type="text" placeholder="Zoek klant of medewerker..." value={customerSearch} onChange={e => setCustomerSearch(e.target.value)} className="w-full p-1.5 text-xs border rounded mb-1" />{customerSearch && <div className="max-h-28 overflow-y-auto bg-white border rounded">{filteredCustomers.slice(0, 6).map(customer => <div key={customer.id} onClick={() => { setSelectedCustomer(customer); setCustomerSearch(''); }} className="p-1.5 text-xs hover:bg-gray-100 cursor-pointer border-b last:border-b-0"><div className="font-bold">{customer.first_name} {customer.last_name || ''}</div><div className="text-[10px] text-gray-500">{customer.email}{(customer.username || customer.user_login) && ` · @${customer.username || customer.user_login}`}</div></div>)}</div>}</div>}</div><div className="overflow-y-auto max-h-36 sm:max-h-44 mb-3 divide-y">{!cart.length ? <p className="text-gray-400 text-sm text-center py-4">Geen artikelen in winkelmand</p> : cart.map(item => <div key={item.id} className="py-2 flex justify-between items-center text-xs sm:text-sm"><div className="pr-2"><div className="font-medium">{item.name}</div><div className="text-[11px] text-gray-500">€{parseFloat(item.price).toFixed(2)} x {item.quantity}</div></div><div className="flex items-center space-x-1.5 shrink-0"><button onClick={() => updateQuantity(item.id, -1)} className="w-6 h-6 bg-gray-200 rounded font-bold flex items-center justify-center">-</button><span className="w-5 text-center">{item.quantity}</span><button onClick={() => updateQuantity(item.id, 1)} className="w-6 h-6 bg-gray-200 rounded font-bold flex items-center justify-center">+</button></div></div>)}</div><div className="border-t pt-2 space-y-2 text-xs"><div className="flex justify-between items-center"><span className="font-semibold">Korting / Voucher:</span><select value={discountType} onChange={e => setDiscountType(e.target.value)} className="border p-1 rounded text-xs"><option value="none">Geen</option><option value="percentage">Percentage (%)</option><option value="fixed">Vast Bedrag (€)</option></select></div>{discountType !== 'none' && <input type="number" placeholder={discountType === 'percentage' ? 'Voer % in' : 'Voer bedrag in'} value={discountValue} onChange={e => setDiscountValue(e.target.value)} className="w-full p-1.5 border rounded text-xs" />}<div className="bg-gray-50 p-2 rounded border"><span className="font-semibold block mb-1">Punten Inwisselen (100 pnt = €5):</span><div className="flex space-x-2"><input type="number" min="0" placeholder="Punten" value={pointsToRedeem} onChange={e => setPointsToRedeem(e.target.value)} className="flex-1 p-1.5 border rounded text-xs" /><button onClick={handleRedeemPoints} className="bg-black text-white px-3 py-1.5 rounded text-xs font-semibold">Wissel</button></div></div></div></div><div className="border-t pt-3 mt-2"><div className="flex justify-between text-xs sm:text-sm mb-1"><span>Subtotaal:</span><span>€{subtotal.toFixed(2)}</span></div>{totalDiscount > 0 && <div className="flex justify-between text-xs sm:text-sm text-red-600 mb-1"><span>Korting:</span><span>-€{totalDiscount.toFixed(2)}</span></div>}<div className="flex justify-between text-base sm:text-lg font-bold mb-3"><span>Totaal:</span><span>€{finalTotal.toFixed(2)}</span></div>{selectedCustomer && <div className="text-[11px] text-green-600 mb-2 font-medium">✨ Deze bestelling levert {(Math.floor(finalTotal) + (Math.round((finalTotal - Math.floor(finalTotal)) * 100) >= 51 ? 1 : 0))} punten op voor {selectedCustomer.first_name || selectedCustomer.username}.</div>}{checkoutStatus && <div className={`p-2 rounded text-xs mb-2 ${checkoutStatus.success ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}`}>{checkoutStatus.message}</div>}<button onClick={handleOpenPaymentModal} disabled={loading || !cart.length} className="w-full bg-red-600 hover:bg-red-700 disabled:bg-gray-300 text-white font-bold py-3 rounded transition text-xs sm:text-sm uppercase tracking-wider">{loading ? '⏳ Bezig met afrekenen...' : `Afrekenen (€${finalTotal.toFixed(2)})`}</button></div></div></div>)}
   {openAmountProduct && <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50"><div className="bg-white rounded-lg shadow-xl max-w-sm w-full p-6"><h3 className="text-base sm:text-lg font-bold mb-2">Invoeren Open Bedrag</h3><p className="text-xs text-gray-600 mb-4">{openAmountProduct.name}</p><label className="text-xs font-bold text-gray-600 block mb-1">Prijs (€):</label><input type="number" step="0.01" placeholder="0.00" value={customPriceInput} onChange={e => setCustomPriceInput(e.target.value)} className="w-full p-3 border-2 border-black rounded text-xl font-bold mb-4" autoFocus /><div className="flex space-x-2"><button onClick={() => setOpenAmountProduct(null)} className="w-1/2 bg-gray-200 text-black font-bold py-2.5 rounded text-xs">Annuleren</button><button onClick={handleConfirmOpenAmount} className="w-1/2 bg-red-600 text-white font-bold py-2.5 rounded text-xs">Toevoegen</button></div></div></div>}
   {showCustomModal && <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50"><div className="bg-white rounded-lg shadow-xl max-w-sm w-full p-6"><h3 className="text-base sm:text-lg font-bold mb-4">Custom Artikel Toevoegen</h3><div className="space-y-3 mb-4"><input type="text" placeholder="Artikelnaam" value={customItem.name} onChange={e => setCustomItem({ ...customItem, name: e.target.value })} className="w-full p-2.5 border rounded text-sm" autoFocus /><input type="number" step="0.01" placeholder="Bedrag (€)" value={customItem.price} onChange={e => setCustomItem({ ...customItem, price: e.target.value })} className="w-full p-2.5 border rounded text-sm" /></div><div className="flex space-x-2"><button onClick={() => setShowCustomModal(false)} className="w-1/2 bg-gray-200 py-2.5 rounded text-xs font-bold">Annuleren</button><button onClick={handleAddCustomItem} className="w-1/2 bg-red-600 text-white py-2.5 rounded text-xs font-bold">Toevoegen</button></div></div></div>}
   {selectedProductForVariations && <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50"><div className="bg-white rounded-lg shadow-xl max-w-md w-full p-6"><h3 className="text-base sm:text-lg font-bold mb-1">Kies Variatie</h3><p className="text-xs text-gray-600 mb-4">{selectedProductForVariations.name}</p><div className="space-y-2 max-h-60 overflow-y-auto mb-4">{(selectedProductForVariations.variations_data || []).map(variation => { const attr = formatAttributes(variation.attributes) || `Variatie #${variation.id}`; return <button key={variation.id} onClick={() => handleSelectVariation(variation)} className="w-full text-left p-3 border rounded hover:border-black flex justify-between items-center bg-gray-50 font-semibold text-xs"><div><div>{attr}</div><div className="text-[10px] text-gray-500">Voorraad: {variation.stock_quantity ?? 'N.v.t.'}</div></div><span className="text-red-600 font-bold">€{parseFloat(variation.price || selectedProductForVariations.price || 0).toFixed(2)}</span></button>; })}</div><button onClick={() => setSelectedProductForVariations(null)} className="w-full bg-gray-200 text-black font-bold py-2.5 rounded text-xs">Sluiten</button></div></div>}

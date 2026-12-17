@@ -2,6 +2,8 @@ import Head from 'next/head';
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/router';
 import '../styles/globals.css';
+import { getPosConnectionSnapshot, startPosConnection } from '../lib/pos-connection.mjs';
+import { usePosConnection } from '../components/ConnectionStatus';
 
 const SUMUP_GATEWAY = 'https://pos-sumup.vercel.app';
 const SUMUP_FINAL_STATUSES = new Set(['SUCCESSFUL', 'FAILED', 'CANCELLED', 'REFUNDED']);
@@ -22,7 +24,7 @@ function installAdminOfflineMutationGuard() {
   window.fetch = async (input, init = {}) => {
     const rawUrl = typeof input === 'string' ? input : input?.url;
     const method = String(init?.method || (typeof input !== 'string' ? input?.method : 'GET') || 'GET').toUpperCase();
-    if (rawUrl && window.location.pathname === '/admin' && mutationMethods.has(method) && window.__bendemenAdminOffline) {
+    if (rawUrl && window.location.pathname === '/admin' && mutationMethods.has(method) && !getPosConnectionSnapshot().online) {
       window.dispatchEvent(new CustomEvent('pos:admin-change-blocked'));
       return jsonResponse({ success: false, error: 'De VPS is offline. Admin-wijzigingen zijn tijdelijk geblokkeerd.' }, 503);
     }
@@ -118,7 +120,11 @@ function installPosSessionFetch() {
 
 // Install before React effects so the page's initial API requests already carry
 // the signed session token. The wrapper reads localStorage on every request.
-if (typeof window !== 'undefined') installPosSessionFetch();
+if (typeof window !== 'undefined') {
+  installPosSessionFetch();
+  // Start before page effects, including the login screen and store picker.
+  startPosConnection();
+}
 
 function installSumUpGatewayFetch() {
   if (typeof window === 'undefined' || window.__bendemenSumUpFetchInstalled) return;
@@ -250,101 +256,34 @@ function installOfflineAjaxBridge(notify) {
   };
 }
 
-function installFastServerWatcher() {
-  if (typeof window === 'undefined' || window.__bendemenFastServerWatcher) return () => {};
-  window.__bendemenFastServerWatcher = true;
-  let stopped = false;
-  let timer = null;
-  // Start offline until the health endpoint confirms that the POS API and
-  // database are actually available. navigator.onLine / HTTP 200 alone are
-  // not proof: the health endpoint can return 200 with online:false.
-  let lastOnline = false;
-  let failures = 0;
-
-  const check = async () => {
-    if (stopped) return;
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 3000);
-    try {
-      const response = await fetch('/api/admin/store?_pos_health=' + Date.now(), {
-        method: 'GET', cache: 'no-store', credentials: 'same-origin', signal: controller.signal,
-        headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate', 'Pragma': 'no-cache', 'X-POS-Health-Check': '1' },
-      });
-      let health = null;
-      if (response.ok) {
-        try { health = await response.json(); } catch (_) {}
-      }
-      const online = response.ok && health?.online === true && health?.database !== false;
-      if (online) {
-        failures = 0;
-        lastOnline = true;
-      } else {
-        failures += 1;
-        // This is the initial/global status watcher: fail closed immediately
-        // rather than displaying online while the VPS or database is down.
-        lastOnline = false;
-      }
-    } catch {
-      failures += 1;
-      lastOnline = false;
-    } finally {
-      clearTimeout(timeout);
-      window.dispatchEvent(new CustomEvent('pos:server-status', { detail: { online: lastOnline } }));
-      if (!stopped) timer = window.setTimeout(check, 5000);
-    }
-  };
-
-  const handleVisibility = () => { if (!document.hidden) check(); };
-  window.addEventListener('visibilitychange', handleVisibility);
-  window.addEventListener('focus', check);
-  check();
-
-  return () => {
-    stopped = true;
-    clearTimeout(timer);
-    window.removeEventListener('visibilitychange', handleVisibility);
-    window.removeEventListener('focus', check);
-    window.__bendemenFastServerWatcher = false;
-  };
-}
-
 export default function App({ Component, pageProps }) {
   const router = useRouter();
   const [offlineSyncMessage, setOfflineSyncMessage] = useState(null);
-  const [serverOnline, setServerOnline] = useState(false);
+  const { online: serverOnline } = usePosConnection();
   const [adminOfflinePopupDismissed, setAdminOfflinePopupDismissed] = useState(true);
 
   useEffect(() => {
     installSumUpGatewayFetch();
     const stopAdminOfflineMutationGuard = installAdminOfflineMutationGuard();
     registerNativePWA();
-    const stopServerWatcher = installFastServerWatcher();
     const stopOfflineBridge = installOfflineAjaxBridge((message) => {
       if (message) {
         setOfflineSyncMessage(message);
         window.setTimeout(() => setOfflineSyncMessage(null), 4500);
       }
     });
-    const statusHandler = (event) => {
-      const online = Boolean(event.detail?.online);
-      window.__bendemenAdminOffline = !online;
-      setServerOnline(online);
-      if (online) setAdminOfflinePopupDismissed(true);
-    };
     const blockedHandler = () => setAdminOfflinePopupDismissed(false);
-    window.addEventListener('pos:server-status', statusHandler);
     window.addEventListener('pos:admin-change-blocked', blockedHandler);
     return () => {
-      stopServerWatcher();
       stopAdminOfflineMutationGuard();
       stopOfflineBridge();
-      window.removeEventListener('pos:server-status', statusHandler);
       window.removeEventListener('pos:admin-change-blocked', blockedHandler);
     };
   }, []);
 
 
 
+  useEffect(() => { if (serverOnline) setAdminOfflinePopupDismissed(true); }, [serverOnline]);
   const adminOffline = router.pathname === '/admin' && !serverOnline;
   const showAdminOfflinePopup = adminOffline && !adminOfflinePopupDismissed;
 
