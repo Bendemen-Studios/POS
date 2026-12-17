@@ -14,6 +14,32 @@ if [ "$(id -u)" -ne 0 ]; then
   echo "Gebruik sudo bash deploy.sh."
   exit 1
 fi
+case "${1:-}" in
+  --all)
+    bash "$0" --backup
+    bash "$0" --main
+    exit 0 ;;
+  --backup)
+    export POS_APP_NAME=bendemen-pos-failover
+    export POS_APP_PORT=3001
+    export POS_PM2_HOME=/var/www/bendemen-pos-failover/.pm2
+    export POS_PUBLIC_URL=http://127.0.0.1:3001/
+    unset POS_APP_DIR ;;
+  --main)
+    export POS_APP_NAME=bendemen-pos
+    export POS_APP_PORT=3000
+    export POS_PM2_HOME=/var/lib/bendemenpos/.pm2
+    export POS_PUBLIC_URL=https://pos.bendemen.com/
+    unset POS_APP_DIR ;;
+  "") ;;
+  *) echo "Gebruik: sudo bash deploy.sh [--all|--main|--backup]"; exit 1 ;;
+esac
+# Re-read configuration after selecting the target.
+APP_NAME="${POS_APP_NAME:-bendemen-pos}"
+REQUESTED_DIR="${POS_APP_DIR:-}"
+REQUESTED_PORT="${POS_APP_PORT:-}"
+PM2_HOME_DIR="${POS_PM2_HOME:-/var/lib/bendemenpos/.pm2}"
+PUBLIC_URL="${POS_PUBLIC_URL:-https://pos.bendemen.com/}"
 for cmd in git npm node pm2 curl sudo; do
   command -v "$cmd" >/dev/null || { echo "$cmd ontbreekt"; exit 1; }
 done
@@ -29,7 +55,7 @@ let s="";process.stdin.on("data",c=>s+=c);process.stdin.on("end",()=>{
  const list=JSON.parse(s).filter(p=>p.name===process.env.APP_NAME);
  if(!list.length){console.error("PM2-proces niet gevonden: "+process.env.APP_NAME);process.exit(1)}
  const dirs=[...new Set(list.map(p=>p.pm2_env.pm_cwd))];
- const ports=[...new Set(list.map(p=>String(p.pm2_env.PORT||p.pm2_env.env?.PORT||3000)))];
+ const ports=[...new Set(list.map(p=>String((()=>{const a=p.pm2_env.args||[];const i=a.findIndex(x=>x==="-p"||x==="--port");return i>=0?a[i+1]:p.pm2_env.PORT||p.pm2_env.env?.PORT||3000})())))];
  if(dirs.length!==1||ports.length!==1||!dirs[0]){console.error("PM2-instellingen komen niet overeen");process.exit(1)}
  console.log(dirs[0]+"\t"+ports[0]);
 });')"
@@ -43,6 +69,7 @@ if [ -n "$REQUESTED_PORT" ] && [ "$REQUESTED_PORT" != "$APP_PORT" ]; then
   exit 1
 fi
 cd "$APP_DIR"
+git config --global --add safe.directory "$(pwd -P)"
 if [ "$(realpath "$(git rev-parse --show-toplevel)")" != "$(pwd -P)" ]; then
   echo "PM2-map is niet de hoofdmap van de POS-repository"
   exit 1
@@ -100,7 +127,18 @@ for attempt in $(seq 1 30); do
   sleep 1
 done
 # A running PM2 process alone is not a successful deployment.
-POS_EXPECT_BUILD_ID="$EXPECTED_BUILD" node scripts/check-pos-assets.cjs "http://127.0.0.1:$APP_PORT/" "$PUBLIC_URL"
+if ! POS_EXPECT_BUILD_ID="$EXPECTED_BUILD" node scripts/check-pos-assets.cjs "http://127.0.0.1:$APP_PORT/" "$PUBLIC_URL"; then
+  echo "Assetcontrole mislukt; vorige versie herstellen."
+  prod_pm2 stop "$APP_NAME"
+  git reset --hard "$OLD_COMMIT"
+  if build_app; then
+    cp -an "$STATIC_BACKUP/." .next/static/
+    prod_pm2 restart "$APP_NAME"
+  else
+    echo "Herstelbuild mislukt; controleer de logs."
+  fi
+  exit 1
+fi
 prod_pm2 save
 echo "Deployment gecontroleerd: $TARGET | build $EXPECTED_BUILD"
 prod_pm2 status "$APP_NAME"
