@@ -69,7 +69,7 @@ export default function OrderCorrection({ orderId, products = [], onClose, onSav
       if (response.status >= 500) setUncertain(true);
       const data = await response.json();
       if (!response.ok || !data.success) throw new Error(data.error || 'Correctie opslaan mislukt.');
-      onSaved();
+      onSaved(data.order);
     } catch (err) {
       setError(err.message);
       if (err instanceof SyntaxError || err instanceof TypeError) setUncertain(true);
