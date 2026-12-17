@@ -124,12 +124,12 @@ export default function PaidSaleRecovery() {
       {detail.originalPayload&&JSON.stringify(detail.originalPayload)!==JSON.stringify(detail.payload)&&<details className="text-xs"><summary className="font-bold">Oorspronkelijk gekocht</summary>{detail.originalPayload.orderItems?.map((i,n)=><p key={n}>{i.quantity}× {i.name} — {money(i.price)}</p>)}</details>}
       {detail.localOnly?<button disabled={busy} onClick={async()=>{await uploadLocal();setMessage('Lokale verkoop aangeboden. Ververs en open de serverregistratie zodra deze beschikbaar is.');}} className="bg-black text-white rounded px-3 py-2 text-sm">Lokaal opnieuw aanbieden</button>:detail.status==='review'&&<div className="flex flex-wrap gap-2">
         <button disabled={busy} onClick={()=>setAction('retry')} className="bg-blue-700 text-white rounded px-3 py-2 text-sm">Opnieuw proberen</button>
-        {!detail.wooOrderId&&!detail.coreCommands?.length&&<button disabled={busy} onClick={()=>setAction('manual')} className="bg-gray-800 text-white rounded px-3 py-2 text-sm">Handmatig toevoegen</button>}
+        {!detail.wooOrderId&&(!detail.coreCommands?.length||detail.coreCommands.every(c=>c.safeRejected))&&<button disabled={busy} onClick={()=>setAction('manual')} className="bg-gray-800 text-white rounded px-3 py-2 text-sm">Handmatig toevoegen</button>}
         <button disabled={busy} onClick={()=>setAction('link')} className="border border-gray-600 rounded px-3 py-2 text-sm">Handmatig / bestaande order koppelen</button>
       </div>}
       {action&&<div className="bg-gray-50 border rounded p-3 space-y-3">
         {action==='retry'&&<p className="text-sm">Dezelfde bestelling en hetzelfde ID worden opnieuw aangeboden. Een onzekere Core-mutatie wordt niet blind opnieuw uitgevoerd.</p>}
-        {action==='manual'&&<><p className="text-sm">Corrigeer de verkoopregels en voeg de reeds betaalde verkoop toe met hetzelfde POS-ID. Het betaalde totaal blijft gelijk. Alleen mogelijk als geen eerdere aanmaak is verstuurd.</p>
+        {action==='manual'&&<><p className="text-sm">Corrigeer de verkoopregels en voeg de reeds betaalde verkoop toe met hetzelfde POS-ID. Het betaalde totaal blijft gelijk. Alleen mogelijk als geen eerdere aanmaak is uitgevoerd of Core aantoonbaar vóór uitvoering heeft geweigerd.</p>
           {items.map((item,i)=><div key={i} className="grid grid-cols-2 gap-2 border rounded p-2 text-xs">
             <label className="col-span-2">Naam<input className="block border p-1 w-full" value={item.name||''} onChange={e=>itemChange(i,{name:e.target.value})}/></label>
             <label>Product-ID (0 = eigen artikel)<input className="block border p-1 w-full" type="number" min="0" value={String(item.id).startsWith('custom_')?0:item.product_id||item.id} onChange={e=>{const value=Number(e.target.value);itemChange(i,{id:value>0?String(value):'custom_recovery_'+i,product_id:value,variation_id:0});}}/></label>
