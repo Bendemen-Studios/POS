@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/router';
 import Link from 'next/link';
 import React from 'react';
+import OrderCorrection from '../components/OrderCorrection';
 
 function CoreDiagnosticsPanel() {
   const [result, setResult] = useState(null);
@@ -75,6 +76,7 @@ export default function AdminDashboard() {
   });
   const [ordersLoading, setOrdersLoading] = useState(false);
   const [ordersError, setOrdersError] = useState('');
+  const [correctingOrderId, setCorrectingOrderId] = useState(null);
 
   const [loading, setLoading] = useState(false);
 
@@ -1041,6 +1043,7 @@ export default function AdminDashboard() {
               </div>
             )}
 
+            {correctingOrderId !== null && <OrderCorrection key={correctingOrderId} orderId={correctingOrderId} onClose={() => setCorrectingOrderId(null)} onSaved={() => { setCorrectingOrderId(null); fetchOrders(); }} />}
             {activeTab === 'orders' && (
               <div className="bg-white rounded-lg shadow p-4 sm:p-6">
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
@@ -1054,7 +1057,7 @@ export default function AdminDashboard() {
                 {ordersLoading && orders.length === 0 && <p className="py-6 text-center text-xs text-gray-500">Bestellingen ophalen...</p>}
                 <div className="overflow-x-auto -mx-4 sm:mx-0">
                   <table className="w-full text-left text-xs divide-y mb-4 min-w-[500px]">
-                    <thead><tr className="bg-gray-50"><th className="p-3">Order</th><th className="p-3">Klant</th><th className="p-3">Status</th><th className="p-3">Totaal</th></tr></thead>
+                    <thead><tr className="bg-gray-50"><th className="p-3">Order</th><th className="p-3">Klant</th><th className="p-3">Status</th><th className="p-3">Totaal</th><th className="p-3">Acties</th></tr></thead>
                     <tbody className="divide-y">
                       {currentOrders.map(o => (
                         <tr key={o.id} className="hover:bg-gray-50">
@@ -1069,10 +1072,11 @@ export default function AdminDashboard() {
                             </select>
                           </td>
                           <td className="p-3 font-bold text-red-600">€{parseFloat(o.total || 0).toFixed(2)}</td>
+                          <td className="p-3"><button type="button" className="border rounded px-2 py-1 font-bold" onClick={() => setCorrectingOrderId(o.id)}>Bewerken</button></td>
                         </tr>
                       ))}
                       {!ordersLoading && !ordersError && currentOrders.length === 0 && (
-                        <tr><td colSpan="4" className="p-6 text-center text-xs text-gray-500">Geen bestellingen gevonden.</td></tr>
+                        <tr><td colSpan="5" className="p-6 text-center text-xs text-gray-500">Geen bestellingen gevonden.</td></tr>
                       )}
                     </tbody>
                   </table>
