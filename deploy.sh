@@ -84,7 +84,7 @@ if ! git diff --quiet || ! git diff --cached --quiet; then
 fi
 echo "Productie-PM2 ($PM2_USER / $PM2_HOME_DIR): $APP_NAME | map: $APP_DIR | poort: $APP_PORT"
 OLD_COMMIT="$(git rev-parse HEAD)"
-git fetch --prune origin "$BRANCH"
+git fetch --prune origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"
 TARGET="$(git rev-parse "origin/$BRANCH")"
 echo "Build van $OLD_COMMIT naar $TARGET"
 
