@@ -1,0 +1,36 @@
+import { createHash } from 'crypto';
+import { requireSession } from '../../../lib/session';
+import { correctBdmposOrder } from '../../../lib/bdmpos-core';
+
+export default async function handler(req, res) {
+  res.setHeader('Cache-Control', 'private, no-store');
+  const user = await requireSession(req, res, { roles: ['admin', 'super_admin', 'administrator'] });
+  if (!user) return;
+  if (!['GET', 'POST'].includes(req.method)) {
+    res.setHeader('Allow', 'GET, POST');
+    return res.status(405).json({ success: false, error: 'Ongeldige methode.' });
+  }
+  const id = Number(req.method === 'GET' ? req.query.id : req.body?.id);
+  if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ success: false, error: 'Ongeldig bestelnummer.' });
+  try {
+    let body;
+    if (req.method === 'POST') {
+      const { version, reason, lines } = req.body || {};
+      if (typeof version !== 'string' || !/^[a-f0-9]{64}$/.test(version) || typeof reason !== 'string' || !reason.trim() || reason.length > 500 || !Array.isArray(lines) || !lines.length || lines.length > 200) {
+        return res.status(400).json({ success: false, error: 'Ongeldige correctie.' });
+      }
+      const normalized = lines.map(row => ({ id: row?.id, product_id: row?.product_id, variation_id: row?.variation_id, quantity: row?.quantity, total: row?.total }));
+      if (normalized.some(row => !['id','product_id','variation_id','quantity'].every(key => Number.isSafeInteger(row[key]) && row[key] >= 0) || row.quantity < 1 || typeof row.total !== 'string' || !/^\d{1,8}(?:\.\d{1,2})?$/.test(row.total))) {
+        return res.status(400).json({ success: false, error: 'Controleer productnummers, aantallen en bedragen.' });
+      }
+      body = { version, reason: reason.trim(), actor: String(user.username || user.id) + ' (#' + user.id + ')', lines: normalized };
+      body.request_id = createHash('sha256').update(JSON.stringify([id, body])).digest('hex');
+    }
+    const result = await correctBdmposOrder(id, body);
+    return res.status(200).json(result);
+  } catch (error) {
+    const status = Number(error.response?.status);
+    const message = error.response?.data?.message || error.message || 'Bestelling corrigeren mislukt.';
+    return res.status([400, 404, 409].includes(status) ? status : 503).json({ success: false, error: message });
+  }
+}
