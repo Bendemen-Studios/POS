@@ -128,6 +128,7 @@ export default async function handler(req, res) {
   const consumerSecret = process.env.WOOCOMMERCE_CONSUMER_SECRET || process.env.WOO_CONSUMER_SECRET || process.env.WOOCOMMERCE_SECRET || process.env.NEXT_PUBLIC_WOOCOMMERCE_SECRET;
 
   const useBdmposCore = Boolean(process.env.BDMPOS_CORE_URL && process.env.BDMPOS_CORE_SECRET);
+  const queueTransport = String(process.env.BDMPOS_CORE_TRANSPORT || 'queue').trim().toLowerCase() !== 'direct';
   if (!useBdmposCore && (!consumerKey || !consumerSecret)) {
     return res.status(500).json({ success: false, error: 'WooCommerce API sleutels zijn niet geconfigureerd in .env' });
   }
@@ -194,6 +195,13 @@ export default async function handler(req, res) {
     }
 
     if (claim.processing) {
+      // A retry while the original queue-backed checkout still owns its
+      // lease must not scan WooCommerce or finish that sale ahead of the
+      // original request (which may still be redeeming loyalty points).
+      // After an abandoned lease expires, the same Core request ID is reused.
+      if (useBdmposCore && queueTransport) {
+        return res.status(409).json({ success: false, retryable: true, processing: true, error: 'Deze bestelling wordt nog verwerkt. De POS wacht op bevestiging.' });
+      }
       // A previous request may still be finishing after the POS timed out.
       // Check WooCommerce before returning 409 so a manual retry can recover
       // the already-created order instead of creating a duplicate later.
@@ -211,7 +219,6 @@ export default async function handler(req, res) {
 
     // Queue transport already sends a stable request id. A pre-create search
     // would wait for a second WordPress poll and blow the cashier timeout.
-    const queueTransport = String(process.env.BDMPOS_CORE_TRANSPORT || 'queue').trim().toLowerCase() !== 'direct';
     const existingOrder = (useBdmposCore && queueTransport)
       ? null
       : await findExistingWooOrder(url, authHeader, clientOrderId);
