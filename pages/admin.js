@@ -459,7 +459,7 @@ export default function AdminDashboard() {
       }
       if (requestId !== orderRequest.current) return null;
       setOrders(data.orders);
-      setOrderTotal(Number(data.total ?? data.orders.length));
+      setOrderTotal(data.has_more ? null : Number(data.total ?? data.orders.length));
       setOrderTotalPages(Math.max(1, Number(data.total_pages) || 1));
       localStorage.setItem('admin_cached_orders', JSON.stringify(data.orders));
       return data.orders;
@@ -1057,7 +1057,7 @@ export default function AdminDashboard() {
               <div className="bg-white rounded-lg shadow p-4 sm:p-6">
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
                   <div>
-                    <h3 className="text-sm sm:text-md font-bold">📦 Live Bestellingen ({orderTotal ?? orders.length})</h3>
+                    <h3 className="text-sm sm:text-md font-bold">📦 Live Bestellingen ({orderTotal ?? `${orders.length} op deze pagina`})</h3>
                     <p className="text-xs text-gray-500">Automatische verversing elke minuut.</p>
                   </div>
                   <button onClick={fetchOrders} disabled={ordersLoading} className="bg-black disabled:opacity-50 text-white px-3 py-2 rounded text-xs font-bold">{ordersLoading ? 'LADEN...' : '↻ BESTELLINGEN VERVERSEN'}</button>
@@ -1094,7 +1094,7 @@ export default function AdminDashboard() {
                 </div>
                 <div className="flex items-center justify-between gap-2 text-xs">
                   <button type="button" disabled={ordersLoading || currentPage <= 1} onClick={() => setCurrentPage(p => p - 1)} className="border rounded px-3 py-2 disabled:opacity-40">Vorige</button>
-                  <span>Pagina {currentPage} van {orderTotalPages}</span>
+                  <span>Pagina {currentPage}{orderTotal !== null ? ` van ${orderTotalPages}` : ''}</span>
                   <button type="button" disabled={ordersLoading || currentPage >= orderTotalPages} onClick={() => setCurrentPage(p => p + 1)} className="border rounded px-3 py-2 disabled:opacity-40">Volgende</button>
                 </div>
               </div>
