@@ -1,3 +1,4 @@
+import { cachedOrderPage, invalidateOrderPages } from '../../../lib/order-page-cache';
 import WooCommerceRestApi from '@woocommerce/woocommerce-rest-api';
 import axios from 'axios';
 import { getWooHttpsAgent } from '../../../lib/woocommerce-transport';
@@ -18,16 +19,18 @@ export default async function handler(req, res) {
   // remains the single application workflow; Core only forwards the WooCommerce operation.
   if (method === 'GET' && process.env.BDMPOS_CORE_URL && process.env.BDMPOS_CORE_SECRET) {
     try {
-      const data = await fetchBdmposOrders({
+      const query = {
         page: req.query?.page || 1,
         perPage: req.query?.per_page || 50,
         after: req.query?.after,
         before: req.query?.before,
         status: req.query?.status,
         source: req.query?.source
-      });
+      };
+      const load = async () => {
+      const data = await fetchBdmposOrders(query);
       if (['pos', 'online'].includes(req.query?.source) && data.source_filter !== req.query.source) throw new Error('Update BDM POS Core voor de nieuwe bestelfilters.');
-      return res.status(200).json({
+      return {
         success: true,
         count: data.orders.length,
         total: data.has_more ? null : Number(data.total ?? data.orders.length),
@@ -36,7 +39,9 @@ export default async function handler(req, res) {
         orders: data.orders.map(withPurchaseReference),
         source: 'bdmpos-core',
         read_only: true
-      });
+      };
+      };
+      return res.status(200).json(req.query.overview === '1' ? await cachedOrderPage(query, load) : await load());
     } catch (error) {
       console.error('[ORDERS API]: BDM POS Core read failed:', error.message);
       return res.status(503).json({
@@ -131,6 +136,7 @@ export default async function handler(req, res) {
     if (process.env.BDMPOS_CORE_URL && process.env.BDMPOS_CORE_SECRET && String(status || '').toLowerCase() !== 'completed') {
       try {
         const result = await callBdmposWooApi({ method: 'PUT', path: `/orders/${encodeURIComponent(String(id))}`, data: { status } });
+        await invalidateOrderPages();
         return res.status(200).json({ success: true, order: result.data, source: 'bdmpos-core' });
       } catch (error) {
         console.error('[ORDERS API]: BDM POS Core update failed:', error.message);
