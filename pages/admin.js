@@ -449,7 +449,11 @@ export default function AdminDashboard() {
         throw new Error(data.error || 'Bestellingen konden niet worden opgehaald (HTTP ' + res.status + ').');
       }
       if (requestId !== orderRequest.current) return null;
-      if (data.stale) setOrdersError('Verbinding met WooCommerce niet beschikbaar; opgeslagen bestellingen worden getoond.');
+      if (data.loading) {
+        setOrdersError('Bestellingen worden opgehaald via WordPress. Even geduld...');
+        return null;
+      }
+      if (data.stale) setOrdersError(data.refreshing ? 'Opgeslagen bestellingen worden op de achtergrond vernieuwd.' : 'Opgeslagen bestellingen worden getoond; verversen volgt.');
       setOrders(data.orders);
       setOrderTotal(data.has_more ? null : Number(data.total ?? data.orders.length));
       setOrderTotalPages(Math.max(1, Number(data.total_pages) || 1));
@@ -484,7 +488,7 @@ export default function AdminDashboard() {
       setOrderTotalPages(1);
     }
     if (!cached || Date.now() - cached.at >= 30000) fetchOrders();
-    const refreshTimer = setInterval(() => { if (!orderInFlight.current) fetchOrders(); }, 60000);
+    const refreshTimer = setInterval(() => { if (!orderInFlight.current) fetchOrders(); }, 5000);
     return () => { clearInterval(refreshTimer); orderRequest.current++; };
   }, [activeTab, currentPage, orderSource]);
 
