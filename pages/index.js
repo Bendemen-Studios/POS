@@ -678,7 +678,7 @@ export default function POSHome() {
   }) : [];
   const filteredCustomers = customers.filter(c => `${c.first_name || ''} ${c.last_name || ''} ${c.email || ''} ${c.username || ''} ${c.user_login || ''} ${c.login || ''}`.toLowerCase().includes(customerSearch.toLowerCase()));
   effectCallbacks.current = { checkOfflineQueue, handleSelectStore, loadOfflineCaches, triggerOfflineSync, checkServerConnection, fetchProducts, fetchCustomers, fetchUsersAsCustomers, fetchPickupOrders, fetchStores, syncOfflinePickupActions };
-  if (isChecking || !currentUser) return <div className="min-h-screen bg-black flex flex-col items-center justify-center p-4"><div className="text-center space-y-2"><h1 className="text-white font-black text-xl tracking-wider">BDM POS</h1><div className="text-red-600 font-bold text-xs uppercase tracking-widest animate-pulse">Sessie controleren...</div><a href="/api/recover" className="text-white underline text-xs">Problemen met laden? Herstel de POS</a></div></div>;
+  if (isChecking || !currentUser) return <div className="min-h-screen bg-black flex flex-col items-center justify-center p-4"><div className="text-center space-y-2"><h1 className="text-white font-black text-xl tracking-wider">BDM POS</h1><div className="text-red-600 font-bold text-xs uppercase tracking-widest animate-pulse">Sessie controleren...</div><button type="button" onClick={() => window.location.assign('/api/recover')} className="text-white underline text-xs">Problemen met laden? Herstel de POS</button></div></div>;
   const paymentMethods = selectedStore?.payment_methods || { sumup: true, manual_pin: true, cash: true };
   // Long-lived effects read current callbacks without restarting timers on every render.
 

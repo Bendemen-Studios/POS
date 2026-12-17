@@ -39,6 +39,17 @@ jobs:
         run: npm run lint
       - name: Build production app
         run: npm run build
+      - name: Smoke-test running production POS
+        run: |
+          bash -n deploy.sh
+          npm run start -- --hostname 127.0.0.1 --port 3100 > /tmp/pos-ci-server.log 2>&1 &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true; cat /tmp/pos-ci-server.log' EXIT
+          for attempt in $(seq 1 30); do
+            if curl -fsS --max-time 2 http://127.0.0.1:3100/ -o /dev/null; then break; fi
+            sleep 1
+          done
+          POS_EXPECT_BUILD_ID="$(cat .next/BUILD_ID)" node scripts/check-pos-assets.cjs http://127.0.0.1:3100/
       - name: Package BDM POS Core plugin
         run: |
           mkdir -p package/bdmpos-core
