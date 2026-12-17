@@ -59,6 +59,35 @@ async function getOrdersForStatus(status) {
   return firstOrders.concat(...pages);
 }
 
+// Share the expensive status scans among all terminals. Keep the existing
+// per-request branch authorization and filtering below; never cache the
+// caller-specific HTTP response.
+let pickupSnapshot;
+let pickupRefresh;
+let pickupGeneration = 0;
+function invalidatePickupSnapshot() {
+  pickupGeneration++;
+  pickupSnapshot = null;
+  pickupRefresh = null;
+}
+async function getPickupSnapshot() {
+  if (pickupSnapshot && Date.now()-pickupSnapshot.at<15000) return pickupSnapshot.orders;
+  if (pickupRefresh) return pickupRefresh;
+  const generation = pickupGeneration;
+  const refresh = (async () => {
+    const batches = await Promise.all(['pending','processing','on-hold'].map(getOrdersForStatus));
+    const byId = new Map();
+    for (const order of batches.flat()) {
+      if (order?.id) byId.set(String(order.id),order);
+    }
+    const orders = Array.from(byId.values());
+    if (generation === pickupGeneration) pickupSnapshot={orders,at:Date.now()};
+    return orders;
+  })().finally(()=>{if(pickupRefresh===refresh)pickupRefresh=null;});
+  pickupRefresh=refresh;
+  return refresh;
+}
+
 export default async function handler(req, res) {
   const { method } = req;
   const session = await requireSession(req, res);
@@ -104,18 +133,8 @@ export default async function handler(req, res) {
       const pickup_id = req.query?.pickup_id ? String(req.query.pickup_id) : null;
       res.setHeader('Cache-Control', 'private, no-store, max-age=0, must-revalidate');
 
-      const [pendingOrders, processingOrders, onHoldOrders] = await Promise.all([
-        getOrdersForStatus('pending'),
-        getOrdersForStatus('processing'),
-        getOrdersForStatus('on-hold'),
-      ]);
-
-      const byId = new Map();
-      [...pendingOrders, ...processingOrders, ...onHoldOrders].forEach((order) => {
-        if (order?.id) byId.set(String(order.id), order);
-      });
-
-      const filteredOrders = Array.from(byId.values())
+      const orders = await getPickupSnapshot();
+      const filteredOrders = orders
         .filter((order) => {
           const pickup = isPickupOrder(order);
           if (!pickup) return false;
@@ -188,6 +207,7 @@ export default async function handler(req, res) {
         requestId: `pickup-${order_id}-${paymentMethod}`
       });
       const completedOrder = paid.data;
+      invalidatePickupSnapshot();
 
       return res.status(200).json({
         success: true,
@@ -195,6 +215,7 @@ export default async function handler(req, res) {
         message: 'Afhaalbestelling succesvol afgerond!',
       });
     } catch (error) {
+      invalidatePickupSnapshot();
       console.error('WooCommerce Update Order Error:', error.response?.data || error.message);
       return sendApiError(
         res,
