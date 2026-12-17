@@ -115,11 +115,9 @@ final class BDMPOS_Core_Worker {
 					}
 					// rest_do_request does not parse a raw body into get_param().
 					// Without these, the WooCommerce gateway never sees the order.
-					$internal->set_body_params( $body );
 					$internal->set_header( 'Content-Type', 'application/json' );
-            $internal->set_body( wp_json_encode(  $body  ) );
 					$internal->set_body( wp_json_encode( $body ) );
-					$internal->set_header( 'content-type', 'application/json' );
+					$internal->set_body_params( $body );
 				}
 				$internal->set_header( 'x_bdm_pos_secret', BDMPOS_Core_Settings::get( 'core_secret' ) );
 				$response = rest_do_request( $internal );
@@ -134,7 +132,7 @@ final class BDMPOS_Core_Worker {
 				if ( ! is_array( $data ) ) {
 					$data = array( 'message' => 'Interne Core-aanvraag gaf HTTP ' . $status . ' terug.' );
 				}
-				return array( 'http_status' => $status, 'data' => $data );
+				return array( 'http_status' => $status, 'data' => $data, 'headers' => $response instanceof WP_REST_Response ? $response->get_headers() : array() );
 
 			case 'stock.set':
 				$product_id = isset( $payload['product_id'] ) ? absint( $payload['product_id'] ) : 0;
@@ -160,6 +158,8 @@ final class BDMPOS_Core_Worker {
 		// run so a slow batch cannot be started twice by overlapping WP-Cron calls.
 		set_transient( self::LOCK, 110, 110 );
 		$started = microtime( true );
+		$previous_memory_limit = ini_get( 'memory_limit' );
+		@ini_set( 'memory_limit', '512M' );
 		$stats   = array(
 			'pulled'          => 0,
 			'completed'       => 0,
@@ -209,20 +209,29 @@ final class BDMPOS_Core_Worker {
 					$result = new WP_Error( 'bdmpos_execution_exception', sanitize_text_field( $execution_error->getMessage() ) );
 				}
 
-				$command_success = ! is_wp_error( $result );
+				$payload = $this->command_payload( $command );
+				$method = strtoupper( (string) ( $payload['method'] ?? 'GET' ) );
+				$route = (string) ( $payload['route'] ?? '' );
+				$is_read = 'core.request' === $command_action && ( ( 'GET' === $method && '/bdmpos/v1/woocommerce' !== $route ) || ( 'POST' === $method && '/bdmpos/v1/woocommerce' === $route && 'GET' === strtoupper( (string) ( $payload['body']['method'] ?? '' ) ) ) );
+				$http_status = is_array( $result ) ? (int) ( $result['http_status'] ?? 200 ) : 500;
+				$review = ! $is_read && ( is_wp_error( $result ) || $http_status >= 500 || 409 === $http_status );
+				$command_success = ! is_wp_error( $result ) && ! $review;
+				$error_message = is_wp_error( $result ) ? $result->get_error_message() : ( $review ? 'Mutation outcome uncertain; verify before retrying.' : '' );
 				if ( ! $command_success ) {
 					$stats['details'][] = array(
 						'command_id' => $command_id,
 						'action'     => $command_action,
 						'type'       => 'execution',
-						'message'    => sanitize_text_field( $result->get_error_message() ),
+						'message'    => sanitize_text_field( $error_message ),
 					);
 				}
 				$ack = array(
 					'command_id' => $command_id,
+					'attempt'    => (int) ( $command['attempt'] ?? 0 ),
 					'success'    => $command_success,
-					'result'     => $command_success ? $result : null,
-					'error'      => $command_success ? '' : $result->get_error_message(),
+					'review'     => $review,
+					'result'     => is_wp_error( $result ) ? null : $result,
+					'error'      => $error_message,
 				);
 
 				$ack_url      = add_query_arg( 'action', 'ack', $base_url );
@@ -252,7 +261,7 @@ final class BDMPOS_Core_Worker {
 					continue;
 				}
 
-				if ( $command_success ) {
+				if ( $command_success && $http_status < 400 ) {
 					$stats['completed']++;
 				} else {
 					$stats['failed']++;
@@ -287,6 +296,7 @@ final class BDMPOS_Core_Worker {
 		} finally {
 			update_option( 'bdmpos_core_worker_last_run', $last, false );
 			delete_transient( self::LOCK );
+			if ( false !== $previous_memory_limit ) { @ini_set( 'memory_limit', $previous_memory_limit ); }
 		}
 	}
 }
