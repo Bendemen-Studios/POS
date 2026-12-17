@@ -120,7 +120,11 @@ export default async function handler(req, res) {
   if (!session) return;
 
   if (!requireStoreAccess(req, res, (req.body || {}).storeId || 1)) return;
+  return executeAuthorizedCheckout(req, res);
+}
 
+// Internal callers must have persisted an authenticated, store-authorized paid sale.
+export async function executeAuthorizedCheckout(req, res) {
   const clientOrderId = getClientOrderId(req);
   let claimed = false;
   const url = process.env.WOOCOMMERCE_URL || process.env.NEXT_PUBLIC_WOOCOMMERCE_URL || 'https://www.bendemen.com';
@@ -190,8 +194,7 @@ export default async function handler(req, res) {
       if (completedOrderCheck.unavailable) {
         return res.status(503).json({ success: false, retryable: true, error: 'WooCommerce is tijdelijk niet bereikbaar. De offline bestelling blijft in de wachtrij.' });
       }
-      await releaseOrder(clientOrderId);
-      claimed = true;
+      return res.status(409).json({ success: false, review: true, error: 'De eerdere WooCommerce-bestelling bestaat niet meer of is niet voltooid. Controleer deze bestelling; maak geen nieuwe aan.', wooOrderId: claim.wooOrderId });
     }
 
     if (claim.processing) {
@@ -356,6 +359,7 @@ export default async function handler(req, res) {
           : `WooCommerce checkout niet bevestigd: ${fetchErr.message}`;
         const timeoutError = new Error(message);
         if (timedOut) timeoutError.code = 'WOO_CHECKOUT_TIMEOUT';
+        else if (fetchErr?.code) timeoutError.code = fetchErr.code;
         throw timeoutError;
       }
     }
@@ -397,6 +401,6 @@ export default async function handler(req, res) {
     const message = error.message || 'Checkout mislukt.';
     const retryable = error.code === 'WOO_CHECKOUT_TIMEOUT' || /Timeout|nog niet verwerkt|niet bereikbaar|ECONN|ETIMEDOUT|aborted|al verwerkt/i.test(message);
     console.error('[CHECKOUT API ERROR]:', error?.name || 'Error', message, error?.stack || '');
-    return res.status(retryable ? 503 : 500).json({ success: false, retryable, error: message });
+    return res.status(retryable ? 503 : 500).json({ success: false, retryable, review: error.code === 'BDMPOS_QUEUE_REVIEW', error: message });
   }
 }
