@@ -559,7 +559,6 @@ export default function POSHome({ globalNoticeOpen = false } = {}) {
     const run = async () => {
     setShowPaymentModal(false);
     setShowManualPinConfirm(false);
-    setLoading(true);
     setCheckoutStatus(null);
 
     const orderPayloadBase = {
@@ -679,8 +678,6 @@ export default function POSHome({ globalNoticeOpen = false } = {}) {
       // If payment was confirmed, the in-memory journal also prevents a
       // duplicate terminal charge if the local disk is temporarily full.
       setCheckoutStatus({ success: false, message: 'Bestelling kon niet veilig worden opgeslagen. Winkelmand blijft behouden. Vraag de manager om hulp en betaal niet opnieuw. ' + err.message });
-    } finally {
-      setLoading(false);
     }
     };
     try {
