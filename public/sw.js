@@ -1,6 +1,7 @@
 // Keep authenticated API/catalogue cache intact during shell updates.
 const CACHE_NAME = 'bendemen-pos-v30';
-const SHELL_CACHE = 'bendemen-pos-shell-v31';
+const SHELL_CACHE = 'bendemen-pos-shell-v32';
+const PREVIOUS_SHELL_CACHE = 'bendemen-pos-shell-v31';
 const OFFLINE_URL = '/login';
 const OFFLINE_FALLBACK_URL = '/offline.html';
 const NAVIGATION_TIMEOUT = 5000;
@@ -8,7 +9,7 @@ const API_TIMEOUT = 5000;
 const PRODUCT_API_TIMEOUT = 180000;
 const CHECKOUT_TIMEOUT = 15000;
 
-const APP_SHELL = ['/','/login','/select-store','/pickup','/admin','/manifest.json','/favicon.ico',OFFLINE_FALLBACK_URL];
+const APP_SHELL = ['/','/login','/select-store','/pickup','/admin','/manifest.json','/favicon.ico',OFFLINE_FALLBACK_URL,'/recover.html'];
 const CACHEABLE_API_PREFIXES = ['/api/auth/store-selection','/api/admin/users','/api/woocommerce/products','/api/woocommerce/customers','/api/woocommerce/orders','/api/woocommerce/pickup-order'];
 const STALE_WHILE_REVALIDATE_API = new Set(['/api/admin/users','/api/woocommerce/orders','/api/woocommerce/pickup-order']);
 
@@ -176,7 +177,7 @@ async function documentAssets(response) {
 }
 
 async function findStatic(url) {
-  for (const name of [SHELL_CACHE, CACHE_NAME]) {
+  for (const name of [SHELL_CACHE, PREVIOUS_SHELL_CACHE, CACHE_NAME]) {
     const cache = await caches.open(name);
     const cached = await cache.match(url);
     if (validStaticResponse(cached, url)) return cached;
@@ -237,12 +238,12 @@ self.addEventListener('activate', event => {
 
 async function cachedNavigation(pathname) {
   const target = await caches.open(SHELL_CACHE);
-  for (const name of [SHELL_CACHE, CACHE_NAME]) {
+  for (const name of [SHELL_CACHE, PREVIOUS_SHELL_CACHE, CACHE_NAME]) {
     const cache = await caches.open(name);
     const cached = await cache.match(pathname, { ignoreSearch: true });
     if (cached && await cacheDocumentAssets(target, cached, false)) return cached;
   }
-  for (const name of [SHELL_CACHE, CACHE_NAME]) {
+  for (const name of [SHELL_CACHE, PREVIOUS_SHELL_CACHE, CACHE_NAME]) {
     const offline = await (await caches.open(name)).match(OFFLINE_FALLBACK_URL);
     if (offline) return offline;
   }
@@ -258,7 +259,7 @@ self.addEventListener('fetch', event => {
   const request = event.request;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  if (request.method === 'GET' && url.pathname === '/recover.html') {
+  if (request.method === 'GET' && ['/recover.html', '/api/recover'].includes(url.pathname)) {
     event.respondWith(fetch(request, { cache: 'no-store' }).catch(() => cachedNavigation('/recover.html')));
     return;
   }
@@ -276,6 +277,8 @@ self.addEventListener('fetch', event => {
   if (url.pathname.startsWith('/api/')) { event.respondWith(fetch(request)); return; }
   if (url.pathname.startsWith('/_next/static/')) {
     event.respondWith((async () => {
+      const recoveryProbe = url.searchParams.has('pos_recovery_probe');
+      if (recoveryProbe) return fetch(request, { cache: 'no-store' });
       const cached = await findStatic(request.url);
       if (cached) return cached;
       const response = await fetch(request);
@@ -287,6 +290,10 @@ self.addEventListener('fetch', event => {
     return;
   }
   if (request.mode === 'navigate') {
+    if (url.searchParams.has('pos_recovered')) {
+      event.respondWith(fetch(request, { cache: 'no-store' }).catch(() => cachedNavigation(url.pathname)));
+      return;
+    }
     // Serve online HTML immediately. Asset validation belongs to the offline
     // cache, never to the live navigation's critical path.
     const live = timeoutFetch(request, NAVIGATION_TIMEOUT).catch(() => null);

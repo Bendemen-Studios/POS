@@ -3,6 +3,12 @@ const path = require('path');
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  async headers() {
+    return ['/sw.js', '/recover.html', '/api/recover'].map(source => ({
+      source,
+      headers: [{ key: 'Cache-Control', value: 'no-store, max-age=0, must-revalidate' }],
+    }));
+  },
   // Keep Next.js tracing scoped to this application when /var/www also
   // contains a parent-level package-lock.json used by another project.
   outputFileTracingRoot: path.join(__dirname),

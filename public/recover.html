@@ -1,17 +1,44 @@
 <!doctype html>
-<html lang="nl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BDM POS herstellen</title><style>body{font:16px Arial;background:#111;color:white;max-width:480px;margin:12vh auto;padding:24px}button,a{display:block;background:#b91c1c;color:white;padding:14px;border:0;border-radius:6px;text-decoration:none;font:inherit;margin-top:16px}p{line-height:1.5}</style></head>
-<body><h1>BDM POS herstellen</h1><p id="status">Herstel van de app-bestanden. Lokale bestellingen en inloggegevens blijven behouden.</p><button id="repair">Herstellen en kassa openen</button><a href="/login">Naar inloggen</a>
+<html lang="nl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BDM POS herstellen</title><style>body{font:16px Arial,sans-serif;background:#111827;color:white;max-width:560px;margin:10vh auto;padding:24px}button,a{display:inline-block;background:#b91c1c;color:white;padding:14px;border:0;border-radius:6px;text-decoration:none;font:inherit;margin:12px 8px 0 0}p{line-height:1.5}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}</style></head>
+<body><h1>BDM POS herstellen</h1><p>Controleer de actuele kassabestanden. Je winkelmand, inloggegevens, offline bestellingen en API-cache worden niet gewist.</p><button id="repair">Controleren en openen</button><a href="/">Terug naar kassa</a><p id="status" role="status">Klaar voor controle.</p><pre id="details"></pre>
 <script>
-document.getElementById('repair').onclick=async function(){
- this.disabled=true;
- var status=document.getElementById('status');
- try{
-  var response=await fetch('/?pos_recovery_probe='+Date.now(),{cache:'no-store'});
-  if(!response.ok)throw Error('POS-server niet bereikbaar ('+response.status+').');
-  if('serviceWorker' in navigator){var regs=await navigator.serviceWorker.getRegistrations();await Promise.all(regs.map(function(r){return r.unregister();}));}
-  if('caches' in window){var names=await caches.keys();await Promise.all(names.filter(function(n){return n.indexOf('bendemen-pos-shell-')===0;}).map(function(n){return caches.delete(n);}));}
-  status.textContent='Herstel afgerond. Open de kassa opnieuw.';
-  location.replace('/?pos_recovered='+Date.now());
- }catch(e){status.textContent=e.message+' Probeer opnieuw zodra de server bereikbaar is.';this.disabled=false;}
-};
+(function(){
+ var button=document.getElementById('repair'),status=document.getElementById('status'),details=document.getElementById('details');
+ async function request(url){
+  var controller=new AbortController(),timer=setTimeout(function(){controller.abort();},8000);
+  try{
+   var response=await fetch(url,{cache:'no-store',signal:controller.signal});
+   var body=await response.text();
+   return {response:response,body:body};
+  }finally{clearTimeout(timer);}
+ }
+ button.onclick=async function(){
+  button.disabled=true;details.textContent='';status.textContent='Actuele serverbuild controleren...';
+  try{
+   var page=await request('/?pos_recovery_probe='+Date.now());
+   if(!page.response.ok)throw Error('Kassapagina HTTP '+page.response.status);
+   var doc=new DOMParser().parseFromString(page.body,'text/html');
+   var data=doc.getElementById('__NEXT_DATA__');
+   if(!data)throw Error('De server levert geen geldige Next.js-pagina.');
+   var build=JSON.parse(data.textContent).buildId;
+   details.textContent='Build: '+build+'\n';
+   var urls=Array.from(new Set(Array.from(doc.querySelectorAll('script[src],link[href]')).map(function(el){
+    return new URL(el.getAttribute('src')||el.getAttribute('href'),location.origin);
+   }).filter(function(url){return url.origin===location.origin&&url.pathname.startsWith('/_next/static/')&&/\.(js|css)$/.test(url.pathname);}).map(function(url){return url.href;})));
+   if(!urls.some(function(url){return new URL(url).pathname.endsWith('.js');})||!urls.some(function(url){return new URL(url).pathname.endsWith('.css');}))throw Error('JS of CSS ontbreekt in de serverpagina.');
+   var results=await Promise.allSettled(urls.map(async function(raw){
+    var url=new URL(raw);url.searchParams.set('pos_recovery_probe',Date.now());
+    var result=await request(url.href),type=result.response.headers.get('content-type')||'';
+    var correct=url.pathname.endsWith('.js')?/javascript|ecmascript/i.test(type):/text\/css/i.test(type);
+    if(!result.response.ok||!correct||!result.body)throw Error(url.pathname+' HTTP '+result.response.status+' '+type);
+   }));
+   var errors=results.filter(function(result){return result.status==='rejected';});
+   if(errors.length){details.textContent+=errors.map(function(result){return result.reason.message;}).join('\n');throw Error('Server/proxy levert '+errors.length+' app-bestanden niet correct. Cache blijft behouden.');}
+   status.textContent='App-bestanden OK. Oude serviceworker loskoppelen...';
+   if('serviceWorker' in navigator){var registration=await navigator.serviceWorker.getRegistration('/');if(registration)await registration.unregister();}
+   // No CacheStorage, localStorage or IndexedDB clearing.
+   location.replace('/?pos_recovered='+Date.now());
+  }catch(error){status.textContent=error.message;button.disabled=false;}
+ };
+})();
 </script></body></html>

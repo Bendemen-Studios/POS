@@ -174,9 +174,10 @@ function installSumUpGatewayFetch() {
 
 function registerNativePWA() {
   if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
-  const register = () => navigator.serviceWorker.register('/sw.js', { scope: '/' })
+  const register = () => navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' })
     .then((registration) => {
       registration.update().catch(() => {});
+      navigator.serviceWorker.ready.then(ready => ready.active?.postMessage({ type: 'WARM_SHELL' })).catch(() => {});
       return registration;
     })
     .catch((error) => {
@@ -263,6 +264,7 @@ export default function App({ Component, pageProps }) {
   const [adminOfflinePopupDismissed, setAdminOfflinePopupDismissed] = useState(true);
 
   useEffect(() => {
+    window.__bdmPosMounted = true;
     installSumUpGatewayFetch();
     const stopAdminOfflineMutationGuard = installAdminOfflineMutationGuard();
     registerNativePWA();
