@@ -34,6 +34,12 @@ export default function PaidSaleAlert({ orders, user, blocked = false }) {
     };
   }, [open]);
 
+  useEffect(() => {
+    const reopen = () => setAcknowledged([]);
+    window.addEventListener('pos:show-sale-review', reopen);
+    return () => window.removeEventListener('pos:show-sale-review', reopen);
+  }, []);
+
   const dismiss = () => setAcknowledged(prev => [...new Set([...prev, ...reviewIds])]);
   const handleKeyDown = event => {
     if (event.key === 'Escape') { event.preventDefault(); dismiss(); return; }
