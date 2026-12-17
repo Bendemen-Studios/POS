@@ -28,9 +28,9 @@ export default async function handler(req, res) {
         status: req.query?.status,
         source: req.query?.source
       };
-      if (process.env.BDMPOS_ORDER_INDEX_ENABLED === '1' && req.query.overview === '1' && !query.after && !query.before && !query.status) return res.status(200).json(await indexedOrderPage(query));
-      const load = async (pageQuery = query) => {
-      const data = await fetchBdmposOrders(pageQuery);
+      if (process.env.BDMPOS_ORDER_INDEX_ENABLED === '1' && req.query.overview === '1' && req.query.live !== '1' && req.query.fresh !== '1' && !query.after && !query.before && !query.status) return res.status(200).json(await indexedOrderPage(query));
+      const load = async (pageQuery = query, cacheRevision) => {
+      const data = await fetchBdmposOrders({ ...pageQuery, cacheRevision });
       if (['pos', 'online'].includes(pageQuery.source) && data.source_filter !== pageQuery.source) throw new Error('Update BDM POS Core voor de nieuwe bestelfilters.');
       return {
         success: true,
@@ -43,7 +43,7 @@ export default async function handler(req, res) {
         read_only: true
       };
       };
-      return res.status(200).json(req.query.overview === '1' ? await cachedOrderPage(query, load, false) : await load());
+      return res.status(200).json(req.query.overview === '1' ? await cachedOrderPage(query, load, { fresh: req.query.fresh === '1' }) : await load());
     } catch (error) {
       console.error('[ORDERS API]: BDM POS Core read failed:', error.message);
       return res.status(503).json({
@@ -148,6 +148,7 @@ export default async function handler(req, res) {
     if (String(status || '').toLowerCase() === 'completed' && process.env.BDMPOS_CORE_URL && process.env.BDMPOS_CORE_SECRET) {
       try {
         const result = await completeBdmposOrder(id, 'Order afgerond via Bendemen POS.');
+        await invalidateOrderPages();
         return res.status(200).json({ success: true, order: result.order, source: 'bdmpos-core', already_completed: result.already_completed });
       } catch (error) {
         console.error('[ORDERS API]: BDM POS Core completion failed:', error.message);
