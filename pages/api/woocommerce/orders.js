@@ -20,15 +20,15 @@ export default async function handler(req, res) {
   if (method === 'GET' && process.env.BDMPOS_CORE_URL && process.env.BDMPOS_CORE_SECRET) {
     try {
       const query = {
-        page: req.query?.page || 1,
+        page: String(Math.max(1, Math.min(1000000, Math.trunc(Number(req.query?.page) || 1)))),
         perPage: req.query?.per_page || 50,
         after: req.query?.after,
         before: req.query?.before,
         status: req.query?.status,
         source: req.query?.source
       };
-      const load = async () => {
-      const data = await fetchBdmposOrders(query);
+      const load = async (pageQuery = query) => {
+      const data = await fetchBdmposOrders(pageQuery);
       if (['pos', 'online'].includes(req.query?.source) && data.source_filter !== req.query.source) throw new Error('Update BDM POS Core voor de nieuwe bestelfilters.');
       return {
         success: true,
