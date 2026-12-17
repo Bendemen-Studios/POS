@@ -1,4 +1,6 @@
+// Keep authenticated API/catalogue cache intact during shell updates.
 const CACHE_NAME = 'bendemen-pos-v30';
+const SHELL_CACHE = 'bendemen-pos-shell-v31';
 const OFFLINE_URL = '/login';
 const OFFLINE_FALLBACK_URL = '/offline.html';
 const NAVIGATION_TIMEOUT = 5000;
@@ -148,70 +150,105 @@ async function handleCheckoutRequest(request) {
 
 
 
-async function cacheDocumentAssets(cache, response) {
-  if (!response || !response.ok) return;
-  try {
-    const html = await response.clone().text();
-    const urls = new Set();
-    const assetPattern = /(?:src|href)=["']([^"']+)["']/gi;
-    let match;
-    while ((match = assetPattern.exec(html))) {
-      const raw = match[1];
-      if (!raw || raw.startsWith('data:') || raw.startsWith('javascript:') || raw.startsWith('#')) continue;
-      try {
-        const url = new URL(raw, self.location.origin);
-        if (url.origin === self.location.origin &&
-            (url.pathname.startsWith('/_next/static/') || url.pathname === '/favicon.ico' ||
-             url.pathname.startsWith('/icon-'))) {
-          urls.add(url.toString());
-        }
-      } catch (_) {}
-    }
+function validStaticResponse(response, url) {
+  if (!response || !response.ok || response.redirected) return false;
+  const type = (response.headers.get('content-type') || '').toLowerCase();
+  const pathname = new URL(url, self.location.origin).pathname;
+  if (pathname.endsWith('.js')) return /javascript|ecmascript/.test(type);
+  if (pathname.endsWith('.css')) return type.includes('text/css');
+  return !type.includes('text/html');
+}
 
-    await Promise.allSettled([...urls].map(async assetUrl => {
+async function documentAssets(response) {
+  const html = await response.clone().text();
+  const urls = new Set();
+  const pattern = /(?:src|href)=["']([^"']+)["']/gi;
+  let match;
+  while ((match = pattern.exec(html))) {
+    try {
+      const url = new URL(match[1], self.location.origin);
+      if (url.origin === self.location.origin && url.pathname.startsWith('/_next/static/') && /\.(js|css)$/.test(url.pathname)) {
+        urls.add(url.toString());
+      }
+    } catch (_) {}
+  }
+  return [...urls];
+}
+
+async function findStatic(url) {
+  for (const name of [SHELL_CACHE, CACHE_NAME]) {
+    const cache = await caches.open(name);
+    const cached = await cache.match(url);
+    if (validStaticResponse(cached, url)) return cached;
+  }
+  return null;
+}
+
+async function cacheDocumentAssets(cache, response, download = true) {
+  if (!response || !response.ok || response.redirected) return false;
+  try {
+    const urls = await documentAssets(response);
+    // A Next.js shell without its JavaScript and stylesheet cannot hydrate.
+    if (!urls.some(url => new URL(url).pathname.endsWith('.js')) ||
+        !urls.some(url => new URL(url).pathname.endsWith('.css'))) return false;
+    const complete = await Promise.all(urls.map(async url => {
       try {
-        const assetResponse = await timeoutFetch(new Request(assetUrl), 5000);
-        if (assetResponse && assetResponse.ok) {
-          await cache.put(assetUrl, assetResponse.clone());
-        }
-      } catch (_) {}
+        const existing = await findStatic(url);
+        if (existing) { await cache.put(url, existing.clone()); return true; }
+        if (!download) return false;
+        const asset = await timeoutFetch(new Request(url), 8000);
+        if (!validStaticResponse(asset, url)) return false;
+        await cache.put(url, asset.clone());
+        return true;
+      } catch (_) { return false; }
     }));
-  } catch (_) {}
+    return complete.every(Boolean);
+  } catch (_) { return false; }
+}
+
+const SHELL_ROUTES = new Set(['/', '/login', '/select-store', '/pickup', '/admin']);
+
+async function saveShell(cache, url, response) {
+  const pathname = new URL(url, self.location.origin).pathname;
+  if (!response.ok || response.redirected) return false;
+  if (SHELL_ROUTES.has(pathname) && !(await cacheDocumentAssets(cache, response))) return false;
+  await cache.put(pathname, response.clone());
+  return true;
 }
 
 async function warmShell(cache) {
-  await Promise.allSettled(APP_SHELL.map(async url => { try { const response = await timeoutFetch(url, 3000); if (response.ok) { await cache.put(url, response.clone()); if (url === '/') await cacheDocumentAssets(cache, response); } } catch (_) {} }));
+  await Promise.allSettled(APP_SHELL.map(async url => {
+    try { const response = await timeoutFetch(url, 5000); await saveShell(cache, url, response); } catch (_) {}
+  }));
 }
 
 self.addEventListener('install', event => {
-  // Install only the critical startup shell before taking control. The old
-  // installer waited for every admin/pickup page and their assets, which made
-  // a freshly updated PWA appear stuck on the splash screen when the VPS was
-  // unavailable. The remaining shell is warmed after activation.
-  event.waitUntil((async () => {
-    const cache = await caches.open(CACHE_NAME);
-    const criticalShell = ['/', '/login', OFFLINE_FALLBACK_URL, '/manifest.json', '/favicon.ico'];
-    await Promise.allSettled(criticalShell.map(async url => {
-      try {
-        const response = await timeoutFetch(url, 1200);
-        if (response.ok) {
-          await cache.put(url, response.clone());
-          if (url === '/') await cacheDocumentAssets(cache, response);
-        }
-      } catch (_) {}
-    }));
-    await self.skipWaiting();
-  })());
+  // Retain the previous complete shell and cached API data until a new
+  // document and its assets have been downloaded successfully.
+  event.waitUntil(self.skipWaiting());
 });
 self.addEventListener('activate', event => {
   event.waitUntil((async () => {
-    const keys = await caches.keys();
-    await Promise.all(keys.filter(key => key !== CACHE_NAME).map(key => caches.delete(key)));
     await self.clients.claim();
-    const cache = await caches.open(CACHE_NAME);
-    warmShell(cache).catch(() => {});
+    const cache = await caches.open(SHELL_CACHE);
+    await warmShell(cache);
   })());
 });
+
+async function cachedNavigation(pathname) {
+  const target = await caches.open(SHELL_CACHE);
+  for (const name of [SHELL_CACHE, CACHE_NAME]) {
+    const cache = await caches.open(name);
+    const cached = await cache.match(pathname, { ignoreSearch: true });
+    if (cached && await cacheDocumentAssets(target, cached, false)) return cached;
+  }
+  for (const name of [SHELL_CACHE, CACHE_NAME]) {
+    const offline = await (await caches.open(name)).match(OFFLINE_FALLBACK_URL);
+    if (offline) return offline;
+  }
+  return new Response('<!doctype html><html lang="nl"><meta name="viewport" content="width=device-width, initial-scale=1"><title>BDM POS</title><body style="font-family:Arial;padding:30px"><h1>BDM POS</h1><p>De kassa kan nu niet volledig laden. Lokale bestellingen blijven bewaard.</p><button onclick="location.reload()">Opnieuw proberen</button></body></html>', { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+}
+
 self.addEventListener('message', event => { if (event.data?.type === 'SKIP_WAITING') self.skipWaiting(); });
 
 self.addEventListener('fetch', event => {
@@ -229,36 +266,33 @@ self.addEventListener('fetch', event => {
   if (url.pathname.startsWith('/api/') && isCacheableApi(url.pathname)) { event.respondWith(onlineFirstApi(request, API_TIMEOUT)); return; }
   if (url.pathname.startsWith('/api/')) { event.respondWith(fetch(request)); return; }
   if (url.pathname.startsWith('/_next/static/')) {
-    event.respondWith(caches.match(request).then(cached => { if (cached) return cached; return fetch(request).then(async response => { const cache = await caches.open(CACHE_NAME); return cacheResponse(cache, request, response); }); }));
-    return;
-  }
-  if (request.mode === 'navigate') {
     event.respondWith((async () => {
-      const cache = await caches.open(CACHE_NAME);
-      // Online-first: always try the live POS server before showing a cached
-      // application shell. This prevents an online terminal from booting an
-      // old locally cached POS build and appearing to run in offline mode.
-      try {
-        const response = await timeoutFetch(request, NAVIGATION_TIMEOUT);
-        if (response.ok && response.type !== 'opaqueredirect') {
-          await cache.put(request, response.clone());
-          await cache.put(url.pathname, response.clone());
-          await cacheDocumentAssets(cache, response);
-          return response;
-        }
-      } catch (_) {}
-      // Only use the local shell after the live server actually failed.
-      const cached = await cache.match(request, { ignoreSearch:true }) || await cache.match(url.pathname, { ignoreSearch:true });
+      const cached = await findStatic(request.url);
       if (cached) return cached;
-      const rootCached = await cache.match('/');
-      if (rootCached) return rootCached;
-      const loginCached = await cache.match(OFFLINE_URL);
-      if (loginCached) return loginCached;
-      const offlineCached = await cache.match(OFFLINE_FALLBACK_URL);
-      if (offlineCached) return offlineCached;
-      return new Response('<!doctype html><html><body style="margin:0;background:#fff;display:flex;align-items:center;justify-content:center;height:100vh;font-family:Arial"><div style="text-align:center"><strong>BENDEMEN POS</strong><p>Offline modus wordt gestart...</p></div></body></html>', { headers:{'Content-Type':'text/html; charset=utf-8'} });
+      const response = await fetch(request);
+      if (validStaticResponse(response, request.url)) {
+        try { await (await caches.open(SHELL_CACHE)).put(request, response.clone()); } catch (_) {}
+      }
+      return response;
     })());
     return;
   }
-  event.respondWith(caches.match(request).then(cached => { if (cached) return cached; return fetch(request).then(async response => { const cache = await caches.open(CACHE_NAME); return cacheResponse(cache, request, response); }); }));
+  if (request.mode === 'navigate') {
+    // Serve live HTML only when its referenced assets are complete. Never
+    // replace a working offline shell with an incomplete deployment.
+    event.respondWith((async () => {
+      const cache = await caches.open(SHELL_CACHE);
+      try {
+        const response = await timeoutFetch(request, NAVIGATION_TIMEOUT);
+        if (!SHELL_ROUTES.has(url.pathname)) return response;
+        if (response.ok && await saveShell(cache, url.pathname, response)) return response;
+        if (response.status === 401 || response.status === 403) return response;
+      } catch (_) {}
+      return cachedNavigation(url.pathname);
+    })());
+    return;
+  }
+  // Do not cache arbitrary navigation/data responses or old Next.js manifests.
+  if (url.pathname.startsWith('/_next/')) return;
+  event.respondWith(caches.match(request).then(cached => { if (cached) return cached; return fetch(request).then(async response => { const cache = await caches.open(SHELL_CACHE); return cacheResponse(cache, request, response); }); }));
 });
