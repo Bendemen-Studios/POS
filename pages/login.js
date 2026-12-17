@@ -1,5 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/router';
+import ConnectionStatus from '../components/ConnectionStatus';
+import { checkPosConnection, getPosConnectionSnapshot } from '../lib/pos-connection.mjs';
 
 // Give the live login API enough time for a cold start/database query,
 // while still falling back to the local cache when the server is unavailable.
@@ -115,10 +117,14 @@ export default function LoginPage() {
     const cleanUsername = username.trim().toLowerCase();
     if (!cleanUsername || !password) return;
 
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    setLoading(true);
+    const connection = getPosConnectionSnapshot();
+    const online = connection.status === 'checking' ? await checkPosConnection() : connection.online;
+    if (!online) {
       if (!await getCachedLogin(cleanUsername, password)) {
         setError('Offline: geen geldige lokale inlogcache gevonden.');
       }
+      setLoading(false);
       return;
     }
 
@@ -217,6 +223,7 @@ export default function LoginPage() {
       <div className="min-h-screen bg-black flex flex-col items-center justify-center p-4">
         <div className="text-center space-y-2">
           <h1 className="text-white font-black text-xl tracking-wider">BDM POS</h1>
+          <ConnectionStatus dark />
           <div className="text-red-600 font-bold text-xs uppercase tracking-widest">Sessie controleren...</div>
         </div>
       </div>
@@ -229,6 +236,7 @@ export default function LoginPage() {
         <div className="text-center mb-8">
           <h1 className="text-2xl font-black tracking-wider text-black">BDM POS // LOGIN</h1>
           <p className="text-xs text-gray-500 mt-1 uppercase font-semibold">Meld je aan om het kassasysteem te openen</p>
+          <div className="mt-3"><ConnectionStatus /></div>
         </div>
         {error && <div className="bg-red-100 border-l-4 border-red-600 text-red-700 p-3 rounded text-xs mb-4 font-semibold">{error}</div>}
         <form onSubmit={handleSubmit} className="space-y-4">
