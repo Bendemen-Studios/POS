@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="nl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BDM POS herstellen</title><style>body{font:16px Arial;background:#111;color:white;max-width:480px;margin:12vh auto;padding:24px}button,a{display:block;background:#b91c1c;color:white;padding:14px;border:0;border-radius:6px;text-decoration:none;font:inherit;margin-top:16px}p{line-height:1.5}</style></head>
+<body><h1>BDM POS herstellen</h1><p id="status">Herstel van de app-bestanden. Lokale bestellingen en inloggegevens blijven behouden.</p><button id="repair">Herstellen en kassa openen</button><a href="/login">Naar inloggen</a>
+<script>
+document.getElementById('repair').onclick=async function(){
+ this.disabled=true;
+ var status=document.getElementById('status');
+ try{
+  var response=await fetch('/?pos_recovery_probe='+Date.now(),{cache:'no-store'});
+  if(!response.ok)throw Error('POS-server niet bereikbaar ('+response.status+').');
+  if('serviceWorker' in navigator){var regs=await navigator.serviceWorker.getRegistrations();await Promise.all(regs.map(function(r){return r.unregister();}));}
+  if('caches' in window){var names=await caches.keys();await Promise.all(names.filter(function(n){return n.indexOf('bendemen-pos-shell-')===0;}).map(function(n){return caches.delete(n);}));}
+  status.textContent='Herstel afgerond. Open de kassa opnieuw.';
+  location.replace('/?pos_recovered='+Date.now());
+ }catch(e){status.textContent=e.message+' Probeer opnieuw zodra de server bereikbaar is.';this.disabled=false;}
+};
+</script></body></html>
