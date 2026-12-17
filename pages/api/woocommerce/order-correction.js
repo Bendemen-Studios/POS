@@ -15,15 +15,19 @@ export default async function handler(req, res) {
   try {
     let body;
     if (req.method === 'POST') {
-      const { version, reason, lines } = req.body || {};
-      if (typeof version !== 'string' || !/^[a-f0-9]{64}$/.test(version) || typeof reason !== 'string' || !reason.trim() || reason.length > 500 || !Array.isArray(lines) || !lines.length || lines.length > 200) {
+      const { version, reason, lines, fees, points_redeemed } = req.body || {};
+      if (typeof version !== 'string' || !/^[a-f0-9]{64}$/.test(version) || typeof reason !== 'string' || !reason.trim() || reason.length > 500 || !Array.isArray(lines) || lines.length > 200 || !Array.isArray(fees) || fees.length > 100 || !Number.isSafeInteger(points_redeemed) || points_redeemed < 0 || points_redeemed > 1000000) {
         return res.status(400).json({ success: false, error: 'Ongeldige correctie.' });
       }
       const normalized = lines.map(row => ({ id: row?.id, product_id: row?.product_id, variation_id: row?.variation_id, quantity: row?.quantity, total: row?.total }));
       if (normalized.some(row => !['id','product_id','variation_id','quantity'].every(key => Number.isSafeInteger(row[key]) && row[key] >= 0) || row.quantity < 1 || typeof row.total !== 'string' || !/^\d{1,8}(?:\.\d{1,2})?$/.test(row.total))) {
         return res.status(400).json({ success: false, error: 'Controleer productnummers, aantallen en bedragen.' });
       }
-      body = { version, reason: reason.trim(), actor: String(user.username || user.id) + ' (#' + user.id + ')', lines: normalized };
+      const normalizedFees = fees.map(fee => ({ id: fee?.id, name: fee?.name, total: fee?.total }));
+      if (normalizedFees.some(fee => !Number.isSafeInteger(fee.id) || fee.id < 0 || typeof fee.name !== 'string' || !fee.name.trim() || fee.name.length > 200 || typeof fee.total !== 'string' || !/^-?\d{1,8}(?:\.\d{1,2})?$/.test(fee.total))) {
+        return res.status(400).json({ success: false, error: 'Controleer toeslagen en kortingen.' });
+      }
+      body = { version, reason: reason.trim(), actor: String(user.username || user.id) + ' (#' + user.id + ')', lines: normalized, fees: normalizedFees, points_redeemed };
       body.request_id = createHash('sha256').update(JSON.stringify([id, body])).digest('hex');
     }
     const result = await correctBdmposOrder(id, body);
