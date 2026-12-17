@@ -41,20 +41,40 @@ export default function OrderCorrection({ orderId, products = [], onClose, onSav
     ? (p.variations_data || p.variations || []).filter(v => v && typeof v === 'object').map(v => ({ ...v, product_id: p.id, variation_id: v.id, name: p.name + ' — ' + (v.attributes || []).map(a => a.option).join(' / ') }))
     : p.type === 'simple' || !p.type ? [{ ...p, product_id: p.id, variation_id: 0 }] : []), [products]);
   const matches = useMemo(() => target === null ? [] : choices.filter(p => [p.name, p.sku, p.barcode, p.global_unique_id].some(v => String(v || '').toLowerCase().includes(search.trim().toLowerCase()))).slice(0, 40), [choices, search, target]);
-  function selectProduct(p) {
-    const key = 'new-' + nextRow.current++;
-    const row = { id: 0, key, name: p.name, product_id: String(p.product_id), variation_id: String(p.variation_id), quantity: '1', total: '0.00' };
-    setLines(current => target === -1 ? [...current, row] : current.map((line, i) => i === target ? { ...row, quantity: line.quantity } : line));
-    setTarget(null); setSearch('');
+  const [pricing, setPricing] = useState(false);
+  const priceRequest = useRef(false);
+  async function selectProduct(p) {
+    if (priceRequest.current) return;
+    priceRequest.current = true;
+    setPricing(true);
+    setError('');
+    const selected = target;
+    try {
+      const response = await fetch(endpoint + '?id=' + encodeURIComponent(orderId) + '&product_id=' + encodeURIComponent(p.product_id) + '&variation_id=' + encodeURIComponent(p.variation_id), { cache: 'no-store' });
+      const data = await response.json();
+      if (!response.ok || !data.success || !data.product || data.product.unit_price_ex_tax == null || !Number.isFinite(Number(data.product.unit_price_ex_tax))) throw new Error(data.error || 'Standaardprijs ophalen mislukt. Controleer of Core is bijgewerkt.');
+      const unit = Number(data.product.unit_price_ex_tax);
+      const key = 'new-' + nextRow.current++;
+      const row = { id: 0, key, name: p.name, product_id: String(p.product_id), variation_id: String(p.variation_id), quantity: '1', total: unit.toFixed(2), defaultUnitPrice: unit };
+      setLines(current => selected === -1 ? [...current, row] : current.map((line, i) => i === selected ? { ...row, quantity: line.quantity, total: (unit * Number(line.quantity)).toFixed(2) } : line));
+      setTarget(null); setSearch('');
+    } catch (err) { setError(err.message); }
+    finally { priceRequest.current = false; setPricing(false); }
   }
 
   function change(index, field, value) {
-    setLines(current => current.map((line, i) => i === index ? { ...line, [field]: value } : line));
+    setLines(current => current.map((line, i) => {
+      if (i !== index) return line;
+      const updated = { ...line, [field]: value };
+      if (field === 'total') delete updated.defaultUnitPrice;
+      if (field === 'quantity' && line.defaultUnitPrice != null && Number(value) > 0) updated.total = (line.defaultUnitPrice * Number(value)).toFixed(2);
+      return updated;
+    }));
   }
 
   async function save(event) {
     event.preventDefault();
-    if (saving.current || !order) return;
+    if (saving.current || priceRequest.current || !order) return;
     saving.current = true;
     setBusy(true);
     setError('');
@@ -95,7 +115,7 @@ export default function OrderCorrection({ orderId, products = [], onClose, onSav
           <div>Eerder ingewisseld: {order.points_redeemed}</div>
           <div>Klant-ID: {order.customer_id || 'Geen klant'}</div>
         </div>
-        <fieldset disabled={busy || uncertain} className="space-y-3">
+        <fieldset disabled={busy || uncertain || pricing} className="space-y-3">
           {lines.map((line, index) => <div key={line.id || line.key} className="border rounded p-3 space-y-2">
             <div className="flex justify-between items-center gap-2">
               <strong className="text-sm">{line.name || 'Nieuw artikel'}</strong>
@@ -112,8 +132,9 @@ export default function OrderCorrection({ orderId, products = [], onClose, onSav
             <label className="block text-sm font-bold">Zoek in POS-catalogus<input autoFocus value={search} onChange={e => setSearch(e.target.value)} placeholder="Naam, SKU of barcode" className="block border rounded p-2 w-full" /></label>
             <button type="button" onClick={() => setTarget(null)} className="text-sm underline">Annuleren</button>
             <div className="max-h-56 overflow-y-auto divide-y">{matches.map(p => <button key={p.product_id + ':' + p.variation_id} type="button" onClick={() => selectProduct(p)} className="block w-full text-left p-2 hover:bg-gray-100">{p.name} {p.sku ? ' (' + p.sku + ')' : ''}</button>)}</div>
+            {pricing && <p role="status">Standaardprijs ophalen...</p>}
             {!matches.length && <p className="text-sm">Geen producten gevonden. Synchroniseer zo nodig de catalogus via Voorraad & Variaties.</p>}
-            <p className="text-xs">Vul na selectie het juiste historische regelbedrag excl. btw in.</p>
+            <p className="text-xs">De actuele WooCommerce-prijs excl. btw wordt automatisch ingevuld. Je kunt het bedrag handmatig aanpassen.</p>
           </div>}
           <h3 className="font-bold text-sm">Toeslagen, eigen artikelen en kortingen</h3>
           {fees.map((fee, index) => <div key={fee.id || fee.key} className="flex flex-wrap gap-2 items-end text-xs">
@@ -127,7 +148,7 @@ export default function OrderCorrection({ orderId, products = [], onClose, onSav
           <p className="text-sm">Puntenkorting: €{(Number(redeemed || 0) * 0.05).toFixed(2)}. Het definitieve totaal en verdiende punten worden bij opslaan op de server berekend.</p>
           <label className="block text-sm font-bold">Reden van correctie<textarea required maxLength={500} value={reason} onChange={e => setReason(e.target.value)} className="block w-full border rounded p-2 mt-1 font-normal" placeholder="Bijvoorbeeld: verkeerd artikel aangeslagen" /></label>
         </fieldset>
-        <button disabled={busy || target !== null || !reason.trim()} type="submit" className="bg-red-600 disabled:opacity-50 text-white rounded px-4 py-2 font-bold text-sm">{busy ? 'Opslaan via Core...' : uncertain ? 'Dezelfde correctie opnieuw proberen' : 'Correctie opslaan'}</button>
+        <button disabled={busy || pricing || target !== null || !reason.trim()} type="submit" className="bg-red-600 disabled:opacity-50 text-white rounded px-4 py-2 font-bold text-sm">{busy ? 'Opslaan via Core...' : uncertain ? 'Dezelfde correctie opnieuw proberen' : 'Correctie opslaan'}</button>
       </form>}
     </div>
   </div>;
