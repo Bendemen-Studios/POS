@@ -5,6 +5,9 @@ const endpoint = '/api/woocommerce/order-correction';
 export default function OrderCorrection({ orderId, onClose, onSaved }) {
   const [order, setOrder] = useState(null);
   const [lines, setLines] = useState([]);
+  const [fees, setFees] = useState([]);
+  const [redeemed, setRedeemed] = useState('0');
+  const nextRow = useRef(0);
   const [reason, setReason] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -20,6 +23,8 @@ export default function OrderCorrection({ orderId, onClose, onSaved }) {
         if (!response.ok || !data.success) throw new Error(data.error || 'Bestelling ophalen mislukt.');
         if (!active) return;
         setOrder(data.order);
+        setRedeemed(String(data.order.points_redeemed || 0));
+        setFees(data.order.fees.filter(fee => fee.name.toLowerCase() !== 'punten ingewisseld').map(fee => ({ ...fee, total: Number(fee.total).toFixed(2) })));
         setLines(data.order.lines.map(line => ({
           ...line, quantity: String(line.quantity), product_id: String(line.product_id),
           variation_id: String(line.variation_id || 0), total: Number(line.total).toFixed(2)
@@ -46,7 +51,7 @@ export default function OrderCorrection({ orderId, onClose, onSaved }) {
         body: JSON.stringify({ id: order.id, version: order.version, reason, lines: lines.map(line => ({
           id: Number(line.id), product_id: Number(line.product_id), variation_id: Number(line.variation_id),
           quantity: Number(line.quantity), total: line.total.replace(',', '.')
-        })) })
+        })), fees: fees.map(fee => ({ id: Number(fee.id), name: fee.name, total: fee.total.replace(',', '.') })), points_redeemed: Number(redeemed) })
       });
       if (response.status >= 500) setUncertain(true);
       const data = await response.json();
@@ -69,25 +74,41 @@ export default function OrderCorrection({ orderId, onClose, onSaved }) {
       {uncertain && <p className="bg-amber-50 rounded p-3 text-sm mb-3">Het resultaat is onzeker. De invoer is vergrendeld. Probeer uitsluitend dezelfde correctie opnieuw, of sluit en controleer de bestelling.</p>}
       {order && <form onSubmit={save} className="space-y-4">
         <p className="font-bold">Huidig totaal: {order.currency} {Number(order.total).toFixed(2)}</p>
-        <p className="text-sm text-gray-600">{order.paid ? 'Betaald: artikel en aantal corrigeren zonder het betaalde regelbedrag of de btw te wijzigen. Voor een prijsverschil is een aparte terugbetaling of nieuwe verkoop nodig.' : 'Onbetaald: voeg artikelen toe, verwijder ze of wijzig het aantal en het regelbedrag exclusief btw. WooCommerce berekent het nieuwe totaal.'}</p>
+        <p className="text-sm text-gray-600">Corrigeer de afgeronde verkoop. WooCommerce berekent totaal, btw, voorraad en punten opnieuw. Er wordt geen betaling of terugbetaling via SumUp of de bank uitgevoerd.</p>
+        <div className="grid grid-cols-2 gap-2 text-sm bg-gray-50 rounded p-3">
+          <div>Oorspronkelijk betaald: {order.currency} {Number(order.original_total === '' || order.original_total == null ? order.total : order.original_total).toFixed(2)}</div>
+          <div>Betaalmethode: {order.payment_method_title || order.payment_method}</div>
+          <div>Verdiende punten: {order.points_earned}</div>
+          <div>Eerder ingewisseld: {order.points_redeemed}</div>
+          <div>Klant-ID: {order.customer_id || 'Geen klant'}</div>
+        </div>
         <fieldset disabled={busy || uncertain} className="space-y-3">
-          {lines.map((line, index) => <div key={line.id || 'new-' + index} className="border rounded p-3 space-y-2">
+          {lines.map((line, index) => <div key={line.id || line.key} className="border rounded p-3 space-y-2">
             <div className="flex justify-between items-center gap-2">
               <strong className="text-sm">{line.name || 'Nieuw artikel'}</strong>
-              {!order.paid && <button type="button" onClick={() => setLines(current => current.filter((_, i) => i !== index))} className="text-red-700 text-sm">Verwijderen</button>}
+              <button type="button" onClick={() => setLines(current => current.filter((_, i) => i !== index))} className="text-red-700 text-sm">Verwijderen</button>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
               <label>Product-ID<input required type="number" min="1" step="1" value={line.product_id} onChange={e => change(index, 'product_id', e.target.value)} className="block border rounded p-2 w-full" /></label>
               <label>Variatie-ID (0 = geen)<input required type="number" min="0" step="1" value={line.variation_id} onChange={e => change(index, 'variation_id', e.target.value)} className="block border rounded p-2 w-full" /></label>
               <label>Aantal<input required type="number" min="1" max="10000" step="1" value={line.quantity} onChange={e => change(index, 'quantity', e.target.value)} className="block border rounded p-2 w-full" /></label>
-              <label>Regelbedrag excl. btw<input required readOnly={order.paid} inputMode="decimal" pattern="[0-9]+([.,][0-9]{1,2})?" value={line.total} onChange={e => change(index, 'total', e.target.value)} className="block border rounded p-2 w-full read-only:bg-gray-100" /></label>
+              <label>Regelbedrag excl. btw<input required inputMode="decimal" pattern="[0-9]+([.,][0-9]{1,2})?" value={line.total} onChange={e => change(index, 'total', e.target.value)} className="block border rounded p-2 w-full read-only:bg-gray-100" /></label>
             </div>
           </div>)}
-          {!order.paid && <button type="button" onClick={() => setLines(current => [...current, { id: 0, name: '', product_id: '', variation_id: '0', quantity: '1', total: '0.00' }])} className="border rounded px-3 py-2 text-sm">+ Artikel toevoegen</button>}
-          {order.fees.length > 0 && <div className="text-sm text-gray-600">Bestaande toeslagen en kortingen blijven behouden: {order.fees.map(fee => fee.name + ' (' + fee.total + ')').join(', ')}</div>}
+          <button type="button" onClick={() => { const key = 'new-' + nextRow.current++; setLines(current => [...current, { id: 0, key, name: '', product_id: '', variation_id: '0', quantity: '1', total: '0.00' }]); }} className="border rounded px-3 py-2 text-sm">+ Artikel toevoegen</button>
+          <h3 className="font-bold text-sm">Toeslagen, eigen artikelen en kortingen</h3>
+          {fees.map((fee, index) => <div key={fee.id || fee.key} className="flex flex-wrap gap-2 items-end text-xs">
+            <label className="flex-1">Omschrijving<input required maxLength={200} value={fee.name} onChange={e => setFees(current => current.map((f, i) => i === index ? { ...f, name: e.target.value } : f))} className="block border rounded p-2 w-full" /></label>
+            <label>Bedrag excl. btw<input required inputMode="decimal" pattern="-?[0-9]+([.,][0-9]{1,2})?" value={fee.total} onChange={e => setFees(current => current.map((f, i) => i === index ? { ...f, total: e.target.value } : f))} className="block border rounded p-2 w-28" /></label>
+            <button type="button" className="text-red-700 p-2" onClick={() => setFees(current => current.filter((_, i) => i !== index))}>Verwijderen</button>
+          </div>)}
+          <button type="button" className="border rounded px-3 py-2 text-sm" onClick={() => { const key = 'fee-' + nextRow.current++; setFees(current => [...current, { id: 0, key, name: 'Handmatige Korting', total: '0.00' }]); }}>+ Toeslag of korting toevoegen</button>
+          <p className="text-xs text-gray-500">Gebruik een negatief bedrag voor korting.</p>
+          <label className="block text-sm font-bold">Ingewisselde punten (100 = €5)<input type="number" min="0" max="1000000" step="1" required disabled={!order.customer_id} value={redeemed} onChange={e => setRedeemed(e.target.value)} className="block border rounded p-2 mt-1 w-full" /></label>
+          <p className="text-sm">Puntenkorting: €{(Number(redeemed || 0) * 0.05).toFixed(2)}. Het definitieve totaal en verdiende punten worden bij opslaan op de server berekend.</p>
           <label className="block text-sm font-bold">Reden van correctie<textarea required maxLength={500} value={reason} onChange={e => setReason(e.target.value)} className="block w-full border rounded p-2 mt-1 font-normal" placeholder="Bijvoorbeeld: verkeerd artikel aangeslagen" /></label>
         </fieldset>
-        <button disabled={busy || !reason.trim() || !lines.length} type="submit" className="bg-red-600 disabled:opacity-50 text-white rounded px-4 py-2 font-bold text-sm">{busy ? 'Opslaan via Core...' : uncertain ? 'Dezelfde correctie opnieuw proberen' : 'Correctie opslaan'}</button>
+        <button disabled={busy || !reason.trim()} type="submit" className="bg-red-600 disabled:opacity-50 text-white rounded px-4 py-2 font-bold text-sm">{busy ? 'Opslaan via Core...' : uncertain ? 'Dezelfde correctie opnieuw proberen' : 'Correctie opslaan'}</button>
       </form>}
     </div>
   </div>;
