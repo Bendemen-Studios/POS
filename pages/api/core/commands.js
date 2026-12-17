@@ -3,8 +3,9 @@ import db from '../../../lib/db';
 
 export const config = { api: { bodyParser: { sizeLimit: '8mb' } } };
 
+let tableReady;
 async function ensureTable() {
-  await db.query(`
+  if (!tableReady) tableReady = db.query(`
     CREATE TABLE IF NOT EXISTS pos_core_commands (
       id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
       command_id VARCHAR(128) NOT NULL UNIQUE,
@@ -20,7 +21,8 @@ async function ensureTable() {
       INDEX idx_status_created (status, created_at),
       INDEX idx_status_claimed (status, claimed_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-  `);
+  `).catch(error => { tableReady = null; throw error; });
+  await tableReady;
 }
 
 function authorized(req) {
@@ -30,31 +32,41 @@ function authorized(req) {
     crypto.timingSafeEqual(Buffer.from(secret), Buffer.from(supplied));
 }
 
+// The outer WooCommerce gateway uses POST even for a genuine GET.
+// Keep all mutations ahead of interactive reads, and claim at most one
+// bulk/background command per pull. Unconfirmed writes are never replayed
+// merely because their lease has expired.
+const method = "COALESCE(JSON_UNQUOTE(JSON_EXTRACT(payload,'$.method')),'GET')";
+const route = "COALESCE(JSON_UNQUOTE(JSON_EXTRACT(payload,'$.route')),'')";
+const innerMethod = "COALESCE(JSON_UNQUOTE(JSON_EXTRACT(payload,'$.body.method')),'')";
+const read = "(action='core.request' AND ((" + method + "='GET' AND " + route + "<>'/bdmpos/v1/woocommerce') OR (" + method + "='POST' AND " + route + "='/bdmpos/v1/woocommerce' AND " + innerMethod + "='GET')))";
+const bulk = "(" + read + " AND " + route + " IN ('/bdmpos/v1/orders','/bdmpos/v1/catalog','/bdmpos/v1/categories','/bdmpos/v1/customers','/bdmpos/v1/stock','/bdmpos/v1/orders/index'))";
+
 async function claimCommands() {
   const connection = await db.getConnection();
   try {
     await connection.beginTransaction();
-    // Recover crashed workers after a five-minute lease. This exceeds the worker lock
-    // and gives slow WooCommerce operations time to finish before a command is reclaimed.
-    await connection.query(`
-      UPDATE pos_core_commands
-      SET status = IF(attempts >= 5, 'failed', 'pending'),
-          last_error = IF(attempts >= 5, 'Worker lease expired after maximum attempts', last_error),
-          claimed_at = NULL
-      WHERE status = 'processing' AND claimed_at < DATE_SUB(CURRENT_TIMESTAMP(), INTERVAL 5 MINUTE)
-    `);
-    const [rows] = await connection.query(
-      "SELECT id, command_id, action, payload FROM pos_core_commands WHERE status = 'pending' AND attempts < 5 ORDER BY CASE WHEN action <> 'core.request' THEN 0 WHEN COALESCE(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.method')), 'GET') <> 'GET' AND NOT (JSON_UNQUOTE(JSON_EXTRACT(payload, '$.route')) = '/bdmpos/v1/woocommerce' AND JSON_UNQUOTE(JSON_EXTRACT(payload, '$.body.method')) = 'GET') THEN 0 WHEN created_at < DATE_SUB(CURRENT_TIMESTAMP(), INTERVAL 3 MINUTE) THEN 1 ELSE 2 END, id ASC LIMIT 5 FOR UPDATE"
+    await connection.query(
+      "UPDATE pos_core_commands SET status=IF(attempts>=5,'failed','pending'), last_error=IF(attempts>=5,'Read lease expired after maximum attempts',last_error), claimed_at=NULL WHERE status='processing' AND claimed_at<DATE_SUB(CURRENT_TIMESTAMP(),INTERVAL 5 MINUTE) AND " + read
     );
+    // A worker might have committed a WooCommerce mutation but lost its ACK.
+    // Preserve the command for reconciliation; a late ACK is still accepted.
+    await connection.query(
+      "UPDATE pos_core_commands SET status='review',last_error='Worker lease expired: mutation outcome uncertain; verify before retrying' WHERE status='processing' AND claimed_at<DATE_SUB(CURRENT_TIMESTAMP(),INTERVAL 5 MINUTE) AND NOT " + read
+    );
+    const [candidates] = await connection.query(
+      "SELECT id,command_id,action,payload,CASE WHEN NOT "+read+" THEN 0 WHEN "+bulk+" THEN 2 ELSE 1 END AS priority FROM pos_core_commands WHERE status='pending' AND attempts<5 ORDER BY priority,id ASC LIMIT 5 FOR UPDATE"
+    );
+    const urgent = candidates.filter(row => Number(row.priority) < 2);
+    const rows = urgent.length ? urgent : candidates.slice(0,1);
     if (rows.length) {
-      const ids = rows.map(row => row.id);
       await connection.query(
-        "UPDATE pos_core_commands SET status = 'processing', attempts = attempts + 1, claimed_at = CURRENT_TIMESTAMP() WHERE id IN (?) AND status = 'pending'",
-        [ids]
+        "UPDATE pos_core_commands SET status='processing',attempts=attempts+1,claimed_at=CURRENT_TIMESTAMP() WHERE id IN (?) AND status='pending'",
+        [rows.map(row => row.id)]
       );
     }
     await connection.commit();
-    return rows;
+    return rows.map(({priority,...command}) => command);
   } catch (error) {
     await connection.rollback();
     throw error;
@@ -103,7 +115,7 @@ export default async function handler(req, res) {
       const error = String(req.body?.error || '').slice(0, 500);
       if (!commandId) return res.status(400).json({ success: false, error: 'command_id required' });
       const [update] = await db.query(
-        "UPDATE pos_core_commands SET status = ?, result = ?, last_error = ?, completed_at = CURRENT_TIMESTAMP() WHERE command_id = ? AND status = 'processing'",
+        "UPDATE pos_core_commands SET status = ?, result = ?, last_error = ?, completed_at = CURRENT_TIMESTAMP() WHERE command_id = ? AND status IN ('processing','review')",
         [success ? 'complete' : 'failed', JSON.stringify(result), error || null, commandId]
       );
       if (!update.affectedRows) return res.status(409).json({ success: false, error: 'Command is not currently processing' });
