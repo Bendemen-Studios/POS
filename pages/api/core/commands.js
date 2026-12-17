@@ -41,15 +41,15 @@ async function claimCommands() {
       SET status = IF(attempts >= 5, 'failed', 'pending'),
           last_error = IF(attempts >= 5, 'Worker lease expired after maximum attempts', last_error),
           claimed_at = NULL
-      WHERE status = 'processing' AND claimed_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 5 MINUTE)
+      WHERE status = 'processing' AND claimed_at < DATE_SUB(CURRENT_TIMESTAMP(), INTERVAL 5 MINUTE)
     `);
     const [rows] = await connection.query(
-      "SELECT id, command_id, action, payload FROM pos_core_commands WHERE status = 'pending' AND attempts < 5 ORDER BY id ASC LIMIT 5 FOR UPDATE"
+      "SELECT id, command_id, action, payload FROM pos_core_commands WHERE status = 'pending' AND attempts < 5 ORDER BY CASE WHEN action <> 'core.request' THEN 0 WHEN COALESCE(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.method')), 'GET') <> 'GET' AND NOT (JSON_UNQUOTE(JSON_EXTRACT(payload, '$.route')) = '/bdmpos/v1/woocommerce' AND JSON_UNQUOTE(JSON_EXTRACT(payload, '$.body.method')) = 'GET') THEN 0 WHEN created_at < DATE_SUB(CURRENT_TIMESTAMP(), INTERVAL 3 MINUTE) THEN 1 ELSE 2 END, id ASC LIMIT 5 FOR UPDATE"
     );
     if (rows.length) {
       const ids = rows.map(row => row.id);
       await connection.query(
-        "UPDATE pos_core_commands SET status = 'processing', attempts = attempts + 1, claimed_at = UTC_TIMESTAMP() WHERE id IN (?) AND status = 'pending'",
+        "UPDATE pos_core_commands SET status = 'processing', attempts = attempts + 1, claimed_at = CURRENT_TIMESTAMP() WHERE id IN (?) AND status = 'pending'",
         [ids]
       );
     }
@@ -103,7 +103,7 @@ export default async function handler(req, res) {
       const error = String(req.body?.error || '').slice(0, 500);
       if (!commandId) return res.status(400).json({ success: false, error: 'command_id required' });
       const [update] = await db.query(
-        "UPDATE pos_core_commands SET status = ?, result = ?, last_error = ?, completed_at = UTC_TIMESTAMP() WHERE command_id = ? AND status = 'processing'",
+        "UPDATE pos_core_commands SET status = ?, result = ?, last_error = ?, completed_at = CURRENT_TIMESTAMP() WHERE command_id = ? AND status = 'processing'",
         [success ? 'complete' : 'failed', JSON.stringify(result), error || null, commandId]
       );
       if (!update.affectedRows) return res.status(409).json({ success: false, error: 'Command is not currently processing' });
