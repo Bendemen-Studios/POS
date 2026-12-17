@@ -3,6 +3,7 @@ import { useRouter } from 'next/router';
 import Link from 'next/link';
 import React from 'react';
 import OrderCorrection from '../components/OrderCorrection';
+import { getPosPurchaseReference } from '../lib/pos-purchase-reference.mjs';
 
 function CoreDiagnosticsPanel() {
   const [result, setResult] = useState(null);
@@ -76,6 +77,9 @@ export default function AdminDashboard() {
   });
   const [ordersLoading, setOrdersLoading] = useState(false);
   const [ordersError, setOrdersError] = useState('');
+  const [orderTotal, setOrderTotal] = useState(null);
+  const [orderTotalPages, setOrderTotalPages] = useState(1);
+  const orderRequest = useRef(0);
   const [correctingOrderId, setCorrectingOrderId] = useState(null);
 
   const [loading, setLoading] = useState(false);
@@ -435,10 +439,11 @@ export default function AdminDashboard() {
   };
 
   const fetchOrders = async () => {
+    const requestId = ++orderRequest.current;
     setOrdersLoading(true);
     setOrdersError('');
     try {
-      const res = await fetch('/api/woocommerce/orders?_refresh=' + Date.now(), { cache: 'no-store' });
+      const res = await fetch('/api/woocommerce/orders?page=' + currentPage + '&per_page=' + ordersPerPage + '&_refresh=' + Date.now(), { cache: 'no-store' });
       const responseText = await res.text();
       let data;
       try {
@@ -449,15 +454,18 @@ export default function AdminDashboard() {
       if (!res.ok || !data.success || !Array.isArray(data.orders)) {
         throw new Error(data.error || 'Bestellingen konden niet worden opgehaald (HTTP ' + res.status + ').');
       }
+      if (requestId !== orderRequest.current) return null;
       setOrders(data.orders);
+      setOrderTotal(Number(data.total ?? data.orders.length));
+      setOrderTotalPages(Math.max(1, Number(data.total_pages) || 1));
       localStorage.setItem('admin_cached_orders', JSON.stringify(data.orders));
       return data.orders;
     } catch (err) {
       console.error('Fout bij ophalen bestellingen:', err);
-      setOrdersError(err.message || 'Fout bij ophalen bestellingen.');
+      if (requestId === orderRequest.current) setOrdersError(err.message || 'Fout bij ophalen bestellingen.');
       return null;
     } finally {
-      setOrdersLoading(false);
+      if (requestId === orderRequest.current) setOrdersLoading(false);
     }
   };
 
@@ -466,8 +474,8 @@ export default function AdminDashboard() {
     if (activeTab !== 'orders') return;
     fetchOrders();
     const refreshTimer = setInterval(fetchOrders, 60000);
-    return () => clearInterval(refreshTimer);
-  }, [activeTab]);
+    return () => { clearInterval(refreshTimer); orderRequest.current++; };
+  }, [activeTab, currentPage]);
 
   const handleUpdateOrderStatus = async (id, newStatus) => {
     try {
@@ -686,9 +694,7 @@ export default function AdminDashboard() {
     }
   };
 
-  const indexOfLastOrder = currentPage * ordersPerPage;
-  const indexOfFirstOrder = indexOfLastOrder - ordersPerPage;
-  const currentOrders = orders.slice(indexOfFirstOrder, indexOfLastOrder);
+  const currentOrders = orders.slice(0, ordersPerPage);
 
   if (!currentUser) {
     return (
@@ -1048,7 +1054,7 @@ export default function AdminDashboard() {
               <div className="bg-white rounded-lg shadow p-4 sm:p-6">
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
                   <div>
-                    <h3 className="text-sm sm:text-md font-bold">📦 Live Bestellingen ({orders.length})</h3>
+                    <h3 className="text-sm sm:text-md font-bold">📦 Live Bestellingen ({orderTotal ?? orders.length})</h3>
                     <p className="text-xs text-gray-500">Automatische verversing elke minuut.</p>
                   </div>
                   <button onClick={fetchOrders} disabled={ordersLoading} className="bg-black disabled:opacity-50 text-white px-3 py-2 rounded text-xs font-bold">{ordersLoading ? 'LADEN...' : '↻ BESTELLINGEN VERVERSEN'}</button>
@@ -1057,11 +1063,12 @@ export default function AdminDashboard() {
                 {ordersLoading && orders.length === 0 && <p className="py-6 text-center text-xs text-gray-500">Bestellingen ophalen...</p>}
                 <div className="overflow-x-auto -mx-4 sm:mx-0">
                   <table className="w-full text-left text-xs divide-y mb-4 min-w-[500px]">
-                    <thead><tr className="bg-gray-50"><th className="p-3">Order</th><th className="p-3">Klant</th><th className="p-3">Status</th><th className="p-3">Totaal</th><th className="p-3">Acties</th></tr></thead>
+                    <thead><tr className="bg-gray-50"><th className="p-3">Order</th><th className="p-3">Intern aankoopkenmerk</th><th className="p-3">Klant</th><th className="p-3">Status</th><th className="p-3">Totaal</th><th className="p-3">Acties</th></tr></thead>
                     <tbody className="divide-y">
                       {currentOrders.map(o => (
                         <tr key={o.id} className="hover:bg-gray-50">
                           <td className="p-3 font-bold">#{o.number || o.id}</td>
+                          <td className="p-3 font-mono whitespace-nowrap">{getPosPurchaseReference(o) || "—"}</td>
                           <td className="p-3">{o.billing?.first_name} {o.billing?.last_name}</td>
                           <td className="p-3">
                             <select value={o.status} onChange={(e) => handleUpdateOrderStatus(o.id, e.target.value)} className="border rounded p-1.5 text-xs font-bold">
@@ -1076,10 +1083,15 @@ export default function AdminDashboard() {
                         </tr>
                       ))}
                       {!ordersLoading && !ordersError && currentOrders.length === 0 && (
-                        <tr><td colSpan="5" className="p-6 text-center text-xs text-gray-500">Geen bestellingen gevonden.</td></tr>
+                        <tr><td colSpan="6" className="p-6 text-center text-xs text-gray-500">Geen bestellingen gevonden.</td></tr>
                       )}
                     </tbody>
                   </table>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <button type="button" disabled={ordersLoading || currentPage <= 1} onClick={() => setCurrentPage(p => p - 1)} className="border rounded px-3 py-2 disabled:opacity-40">Vorige</button>
+                  <span>Pagina {currentPage} van {orderTotalPages}</span>
+                  <button type="button" disabled={ordersLoading || currentPage >= orderTotalPages} onClick={() => setCurrentPage(p => p + 1)} className="border rounded px-3 py-2 disabled:opacity-40">Volgende</button>
                 </div>
               </div>
             )}
