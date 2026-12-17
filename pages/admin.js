@@ -73,6 +73,7 @@ export default function AdminDashboard() {
   const [ordersLoading, setOrdersLoading] = useState(false);
   const [ordersError, setOrdersError] = useState('');
   const [orderTotal, setOrderTotal] = useState(null);
+  const [orderSync, setOrderSync] = useState(null);
   const [orderTotalPages, setOrderTotalPages] = useState(1);
   const orderRequest = useRef(0);
   const [correctingOrderId, setCorrectingOrderId] = useState(null);
@@ -449,17 +450,18 @@ export default function AdminDashboard() {
         throw new Error(data.error || 'Bestellingen konden niet worden opgehaald (HTTP ' + res.status + ').');
       }
       if (requestId !== orderRequest.current) return null;
+      setOrderSync(data.sync_progress || null);
       if (data.loading) {
         setOrdersError('Bestellingen worden opgehaald via WordPress. Even geduld...');
         return null;
       }
       setOrdersError(data.stale ? 'Opgeslagen bestellingen worden op de achtergrond vernieuwd.' : '');
       setOrders(data.orders);
-      setOrderTotal(data.has_more ? null : Number(data.total ?? data.orders.length));
+      setOrderTotal(data.total == null ? null : Number(data.total));
       setOrderTotalPages(Math.max(1, Number(data.total_pages) || 1));
       const key = orderSource + ':' + currentPage;
       orderPageCache.current.delete(key);
-      orderPageCache.current.set(key, { orders: data.orders, total: data.has_more ? null : Number(data.total ?? data.orders.length), pages: Math.max(1, Number(data.total_pages) || 1), at: Date.now() });
+      orderPageCache.current.set(key, { orders: data.orders, total: data.total == null ? null : Number(data.total), pages: Math.max(1, Number(data.total_pages) || 1), at: Date.now() });
       if (orderPageCache.current.size > 30) orderPageCache.current.delete(orderPageCache.current.keys().next().value);
       return data.orders;
     } catch (err) {
@@ -1073,6 +1075,7 @@ export default function AdminDashboard() {
                   <div>
                     <h3 className="text-sm sm:text-md font-bold">📦 Live Bestellingen ({orderTotal ?? `${orders.length} op deze pagina`})</h3>
                     <p className="text-xs text-gray-500">Automatische verversing op de achtergrond.</p>
+                    {orderSync && <p className="text-xs text-gray-600" role="status">{orderSync.finished ? "Synchronisatie afgerond" : "Synchronisatie bezig"} — {orderSync.indexed.toLocaleString("nl-NL")} bestellingen opgeslagen{!orderSync.finished ? ` (batch ${orderSync.next_page})` : ""}.</p>}
                   </div>
                   <button onClick={() => fetchOrders()} disabled={ordersLoading} className="bg-black disabled:opacity-50 text-white px-3 py-2 rounded text-xs font-bold">{ordersLoading ? 'LADEN...' : '↻ BESTELLINGEN VERVERSEN'}</button>
                 </div>
