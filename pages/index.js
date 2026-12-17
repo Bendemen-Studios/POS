@@ -448,7 +448,33 @@ export default function POSHome() {
   let manualDiscountAmount = 0; if (discountType === 'percentage') manualDiscountAmount = subtotal * parseFloat(discountValue || 0) / 100; else if (discountType === 'fixed') manualDiscountAmount = parseFloat(discountValue || 0);
   const totalDiscount = Math.min(subtotal, manualDiscountAmount + parseFloat(redeemedDiscount || 0)); const finalTotal = Math.max(0, subtotal - totalDiscount); const cashGivenFloat = parseFloat(cashGiven) || 0; const changeDue = Math.max(0, cashGivenFloat - finalTotal);
   const handleRedeemPoints = async () => { const pts = parseInt(pointsToRedeem) || 0; if (pts <= 0) { setRedeemedDiscount(0); return; } if (!selectedCustomer) { alert('Koppel eerst een klant voordat je punten kunt inwisselen.'); return; } try { const res = await fetchWithServerCheck('/api/woocommerce/points', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ customerId: selectedCustomer.id, pointsToRedeem: pts, action: 'redeem' }) }); const data = await res.json(); if (data.success) setRedeemedDiscount(data.discountAmount); else alert(data.message || 'Fout bij inwisselen punten.'); } catch (_) { setRedeemedDiscount((pts * 0.05).toFixed(2)); } };
-  const handleOpenPaymentModal = () => { if (!cart.length) { alert('Winkelmand is leeg.'); return; } const methods = selectedStore?.payment_methods || { sumup: true, manual_pin: true, cash: true }; const storeId = String(selectedStore?.id || selectedStore?.store_id || 1); let validMethod = paymentMethodByStore[storeId] || selectedPaymentMethod; const valid = (validMethod === 'sumup' && methods.sumup !== false) || (validMethod === 'manual_pin' && methods.manual_pin !== false) || (validMethod === 'cash' && methods.cash !== false); if (!valid) validMethod = methods.sumup !== false ? 'sumup' : methods.manual_pin !== false ? 'manual_pin' : 'cash'; setSelectedPaymentMethod(validMethod); setCashGiven(finalTotal.toFixed(2)); setShowPaymentModal(true); };
+  const handleOpenPaymentModal = () => {
+    if (checkoutInFlight.current) return;
+    try {
+      const queued = readSaleQueue(localStorage);
+      if (paidJournalRef.current || readSaleJournal(localStorage)) {
+        // Resolve an earlier payment BEFORE asking for a new one.
+        executeCheckout(true);
+        return;
+      }
+      if (!cart.length) { alert('Winkelmand is leeg.'); return; }
+      if (cart.some(item => !Number.isFinite(Number(item.price)) || Number(item.price) < 0 || !Number.isFinite(Number(item.quantity)) || Number(item.quantity) <= 0 ||
+        (!String(item.id || '').startsWith('custom_') && (!Number.isInteger(Number(item.product_id || item.id)) || Number(item.product_id || item.id) <= 0)))) {
+        throw new Error('Controleer de artikelen, prijzen en aantallen voordat je betaalt.');
+      }
+      if (![subtotal, manualDiscountAmount, Number(redeemedDiscount || 0), finalTotal].every(n => Number.isFinite(n) && n >= 0) ||
+          Math.round(manualDiscountAmount * 100) + Math.round(Number(redeemedDiscount || 0) * 100) > Math.round(subtotal * 100)) {
+        throw new Error('Controleer de korting voordat je betaalt.');
+      }
+      if (Number(redeemedDiscount || 0) > 0 && queued.some(order => String(order.customerId) === String(selectedCustomer?.id) && Number(order.totals?.pointsUsed || 0) > 0)) {
+        throw new Error('Voor deze klant wacht nog een punteninwisseling op bevestiging. Gebruik geen tweede puntenkorting totdat deze is verwerkt.');
+      }
+    } catch (error) {
+      setCheckoutStatus({ success: false, message: error.message });
+      alert(error.message);
+      return;
+    }
+ const methods = selectedStore?.payment_methods || { sumup: true, manual_pin: true, cash: true }; const storeId = String(selectedStore?.id || selectedStore?.store_id || 1); let validMethod = paymentMethodByStore[storeId] || selectedPaymentMethod; const valid = (validMethod === 'sumup' && methods.sumup !== false) || (validMethod === 'manual_pin' && methods.manual_pin !== false) || (validMethod === 'cash' && methods.cash !== false); if (!valid) validMethod = methods.sumup !== false ? 'sumup' : methods.manual_pin !== false ? 'manual_pin' : 'cash'; setSelectedPaymentMethod(validMethod); setCashGiven(finalTotal.toFixed(2)); setShowPaymentModal(true); };
   const triggerPrintReceipt = async orderData => { try { const response = await fetchWithServerCheck('/api/pos/print-receipt', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(orderData) }); if (!response.ok) throw new Error(`Printserver HTTP ${response.status}`); const html = await response.text(); const printWindow = window.open('', '_blank', 'width=400,height=600'); if (!printWindow) { alert('Sta pop-ups toe om de bon te kunnen printen.'); return; } printWindow.document.write(html); printWindow.document.close(); printWindow.focus(); setTimeout(() => { try { printWindow.print(); } catch (_) {} }, 250); } catch (err) { console.error('Fout bij afdrukken van bon:', err); alert('Bon printen mislukt: ' + (err.message || 'onbekende fout')); } };
   const handleReceiptChoice = async print => { const receipt = completedOrderForReceipt; setCompletedOrderForReceipt(null); if (print && receipt) await triggerPrintReceipt(receipt); };
   const processSumUpPayment = async (amount, storeId) => {
@@ -462,9 +488,10 @@ export default function POSHome() {
     return data;
   };
   const handleInitiatePayment = () => { if (selectedPaymentMethod === 'cash' && cashGivenFloat < finalTotal) { alert('Het ingegeven contante bedrag is lager dan het totaalbedrag.'); return; } if (selectedPaymentMethod === 'sumup' && finalTotal < 1) { alert('❌ SumUp betalingen moeten minimaal €1,00 zijn.'); return; } if (selectedPaymentMethod === 'manual_pin') { setShowPaymentModal(false); setShowManualPinConfirm(true); return; } executeCheckout(); };
-  const executeCheckout = async () => {
+  const executeCheckout = async (resumeOnly = false) => {
     if (checkoutInFlight.current) return;
     checkoutInFlight.current = true;
+    const run = async () => {
     setShowPaymentModal(false);
     setShowManualPinConfirm(false);
     setLoading(true);
@@ -492,6 +519,7 @@ export default function POSHome() {
     try {
       readSaleQueue(localStorage);
       journal = paidJournalRef.current || readSaleJournal(localStorage);
+      if (resumeOnly === true && !journal) return;
 
       if (journal?.paymentState === 'awaiting_sumup') {
         // A previous terminal result was not received. Never initiate a
@@ -510,10 +538,10 @@ export default function POSHome() {
         }
       }
 
-      if (journal && saleFingerprint(journal.orderPayload) !== saleFingerprint(orderPayloadBase)) {
+      if (journal && (resumeOnly === true || saleFingerprint(journal.orderPayload) !== saleFingerprint(orderPayloadBase))) {
         // The previous journal represents a different sale. Preserve it and
         // the current basket; don't charge or overwrite an earlier payment.
-        if (journal.paymentState === 'confirmed') {
+        if (journal.paymentState === 'confirmed' || (!journal.paymentState && window.confirm('Controleer de eerdere betaalregistratie. Is deze bestelling al betaald en mag uitsluitend de bestelregistratie opnieuw worden gesynchroniseerd?'))) {
           const recovered = await confirmAndQueueSale(localStorage, navigator.locks, journal);
           paidJournalRef.current = null;
           updateQueueCount(recovered.queue);
@@ -587,6 +615,21 @@ export default function POSHome() {
       // duplicate terminal charge if the local disk is temporarily full.
       setCheckoutStatus({ success: false, message: 'Bestelling kon niet veilig worden opgeslagen. Winkelmand blijft behouden. Vraag de manager om hulp en betaal niet opnieuw. ' + err.message });
     } finally {
+      setLoading(false);
+    }
+    };
+    try {
+      // Prevent a second checkout in another tab while a SumUp result is
+      // still outstanding. Queue storage has its own independent short lock.
+      if (navigator.locks?.request) {
+        await navigator.locks.request('bdmpos-checkout-payment-v1', { ifAvailable: true }, lock => {
+          if (!lock) { alert('Er wordt in een ander venster een betaling verwerkt. Betaal niet opnieuw.'); return; }
+          return run();
+        });
+      } else {
+        await run();
+      }
+    } finally {
       checkoutInFlight.current = false;
       setLoading(false);
     }
@@ -625,6 +668,7 @@ export default function POSHome() {
   {showPaymentModal && <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50"><div className="bg-white rounded-lg shadow-xl max-w-md w-full p-6"><h3 className="text-base sm:text-lg font-bold mb-4 border-b pb-2">Kies Betaalmethode</h3><div className="grid grid-cols-3 gap-2 mb-4">{paymentMethods.sumup !== false && <button onClick={() => selectPaymentMethod('sumup')} className={`p-3 text-xs font-bold border rounded ${selectedPaymentMethod === 'sumup' ? 'bg-black text-white' : 'bg-gray-100'}`}>💳 SumUp</button>}{paymentMethods.manual_pin !== false && <button onClick={() => selectPaymentMethod('manual_pin')} className={`p-3 text-xs font-bold border rounded ${selectedPaymentMethod === 'manual_pin' ? 'bg-black text-white' : 'bg-gray-100'}`}>📌 Pin</button>}{paymentMethods.cash !== false && <button onClick={() => selectPaymentMethod('cash')} className={`p-3 text-xs font-bold border rounded ${selectedPaymentMethod === 'cash' ? 'bg-black text-white' : 'bg-gray-100'}`}>💵 Contant</button>}</div>{selectedPaymentMethod === 'sumup' && finalTotal < 1 && <div className="bg-red-100 text-red-700 p-3 rounded text-xs font-bold mb-4">SumUp betalingen moeten minimaal €1,00 zijn.</div>}{selectedPaymentMethod === 'cash' && <div className="bg-gray-50 p-4 rounded border mb-4 space-y-3"><input type="number" step="0.01" value={cashGiven} onChange={e => setCashGiven(e.target.value)} className="w-full p-2.5 border rounded font-bold text-lg" placeholder="Ontvangen bedrag"/><div className="bg-black text-white p-2.5 rounded flex justify-between"><span>Wisselgeld:</span><span className="text-green-400 font-bold">€{changeDue.toFixed(2)}</span></div></div>}<div className="flex space-x-2"><button onClick={() => setShowPaymentModal(false)} className="w-1/3 bg-gray-200 py-3 rounded text-xs font-bold">Annuleren</button><button onClick={handleInitiatePayment} className="w-2/3 bg-red-600 text-white py-3 rounded text-xs font-bold">Bevestigen (€{finalTotal.toFixed(2)})</button></div></div></div>}
   {completedOrderForReceipt && (completedOrderForReceipt.paymentDetails?.method === 'cash' || completedOrderForReceipt.paymentDetails?.method === 'sumup') && <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-[80]"><div className="bg-white rounded-lg shadow-xl max-w-sm w-full p-6 text-center"><div className="text-4xl mb-3">🧾</div><h3 className="text-lg font-bold mb-2">Bon afdrukken?</h3><p className="text-sm text-gray-600 mb-5">Wil je een bon afdrukken voor deze bestelling?</p><div className="flex space-x-2"><button onClick={() => handleReceiptChoice(false)} className="w-1/2 bg-gray-200 py-3 rounded text-sm font-bold">Geen bon</button><button onClick={() => handleReceiptChoice(true)} className="w-1/2 bg-black text-white py-3 rounded text-sm font-bold">🖨️ Bon printen</button></div></div></div>}
   {pickupCheckout && <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-[80]"><div className="bg-white rounded-lg shadow-xl max-w-sm w-full p-6 text-center"><h3 className="text-lg font-bold mb-2">Afhaalbestelling #{pickupCheckout.id} afrekenen</h3><p className="text-3xl font-black mb-4">€{parseFloat(pickupCheckout.total || 0).toFixed(2)}</p><div className="flex space-x-2"><button onClick={() => handleMarkAsPickedUp(pickupCheckout.id, 'cash')} className="w-1/2 bg-green-600 text-white font-bold py-3 rounded text-xs">Contant</button><button onClick={() => handleMarkAsPickedUp(pickupCheckout.id, 'manual_pin')} className="w-1/2 bg-black text-white font-bold py-3 rounded text-xs">Pin</button></div><button onClick={() => setPickupCheckout(null)} className="mt-3 w-full bg-gray-200 py-2 rounded text-xs font-bold">Annuleren</button></div></div>}
-  {showManualPinConfirm && <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-[70]"><div className="bg-white rounded-lg shadow-xl max-w-sm w-full p-6 text-center"><div className="text-4xl mb-3">📌</div><h3 className="text-lg font-bold mb-2">Handmatige PIN-betaling</h3><div className="bg-gray-100 border-2 border-black rounded-xl p-4 mb-4 shadow-sm"><div className="text-xs font-extrabold uppercase tracking-widest text-gray-500 mb-1">TE BETALEN</div><div className="text-5xl font-black tracking-tight text-black leading-none">€{finalTotal.toFixed(2)}</div></div><p className="text-xs text-gray-600 mb-5">Bevestig dat dit bedrag op de PIN-terminal succesvol is betaald.</p><div className="flex space-x-2"><button onClick={() => setShowManualPinConfirm(false)} className="w-1/2 bg-gray-200 py-3 rounded text-xs font-bold">Annuleren</button><button onClick={executeCheckout} className="w-1/2 bg-green-600 text-white font-bold py-3 rounded text-xs">✓ Betaald</button></div></div></div>}
+  {loading && <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-[90]" role="status"><div className="bg-white rounded-lg p-5 text-center font-bold">Betaling bevestigen en lokaal opslaan…</div></div>}
+  {showManualPinConfirm && <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-[70]"><div className="bg-white rounded-lg shadow-xl max-w-sm w-full p-6 text-center"><div className="text-4xl mb-3">📌</div><h3 className="text-lg font-bold mb-2">Handmatige PIN-betaling</h3><div className="bg-gray-100 border-2 border-black rounded-xl p-4 mb-4 shadow-sm"><div className="text-xs font-extrabold uppercase tracking-widest text-gray-500 mb-1">TE BETALEN</div><div className="text-5xl font-black tracking-tight text-black leading-none">€{finalTotal.toFixed(2)}</div></div><p className="text-xs text-gray-600 mb-5">Bevestig dat dit bedrag op de PIN-terminal succesvol is betaald.</p><div className="flex space-x-2"><button onClick={() => setShowManualPinConfirm(false)} className="w-1/2 bg-gray-200 py-3 rounded text-xs font-bold">Annuleren</button><button onClick={() => executeCheckout()} className="w-1/2 bg-green-600 text-white font-bold py-3 rounded text-xs">✓ Betaald</button></div></div></div>}
     </div>);
 }
