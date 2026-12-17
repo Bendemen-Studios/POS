@@ -8,6 +8,8 @@ export default function PaidSaleAlert({ orders, user, blocked = false }) {
   // Session storage keeps a dismissed notice closed even when the cashier
   // refreshes or visits another POS page. The underlying sale is untouched.
   const [acknowledged, setAcknowledged] = useState(null);
+  const [pageActive, setPageActive] = useState(false);
+  const [idleReady, setIdleReady] = useState(false);
   const titleId = useId();
   const bodyId = useId();
   const dialogRef = useRef(null);
@@ -16,7 +18,31 @@ export default function PaidSaleAlert({ orders, user, blocked = false }) {
   const reviewKey = JSON.stringify(reviewIds);
   const newIds = pendingReviewIds(orders, acknowledged || []);
   const newOrders = orders.filter(order => newIds.includes(reviewId(order)));
-  const open = acknowledged !== null && newOrders.length > 0 && !blocked;
+  const eligible = acknowledged !== null && newOrders.length > 0 && !blocked && pageActive;
+  const open = eligible && idleReady;
+
+  useEffect(() => {
+    const update = () => setPageActive(!document.hidden && document.hasFocus());
+    update();
+    window.addEventListener('focus', update);
+    window.addEventListener('blur', update);
+    document.addEventListener('visibilitychange', update);
+    return () => {
+      window.removeEventListener('focus', update);
+      window.removeEventListener('blur', update);
+      document.removeEventListener('visibilitychange', update);
+    };
+  }, []);
+
+  // Let the receipt/payment dialog finish closing and any next customer
+  // interaction begin before opening a pending review. Cancel on every
+  // busy transition; acknowledgment is only changed by an actual dismissal.
+  useEffect(() => {
+    setIdleReady(false);
+    if (!eligible) return;
+    const timer = setTimeout(() => setIdleReady(true), 750);
+    return () => clearTimeout(timer);
+  }, [eligible]);
   const canManage = canManagePaidSales(user);
 
   useEffect(() => {
