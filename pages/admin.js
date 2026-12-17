@@ -53,6 +53,10 @@ export default function AdminDashboard() {
     return 'users';
   });
 
+  useEffect(() => {
+    if (router.isReady && router.query.tab === 'paid-sales') setActiveTab('paid-sales');
+  }, [router.isReady, router.query.tab]);
+
   const [users, setUsers] = useState(() => {
     if (typeof window !== 'undefined') {
       const saved = localStorage.getItem('admin_cached_users');
