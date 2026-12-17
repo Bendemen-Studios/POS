@@ -2,9 +2,9 @@ import WooCommerceRestApi from '@woocommerce/woocommerce-rest-api';
 import axios from 'axios';
 import { getWooHttpsAgent } from '../../../lib/woocommerce-transport';
 import { requireSession } from '../../../lib/session';
-import { getPosPurchaseReference } from '../../../lib/pos-purchase-reference.mjs';
+import { getPosPurchaseReference, isPosPurchase } from '../../../lib/pos-purchase-reference.mjs';
 
-const withPurchaseReference = order => ({ ...order, pos_purchase_reference: getPosPurchaseReference(order) });
+const withPurchaseReference = order => ({ ...order, is_pos_purchase: isPosPurchase(order), pos_purchase_reference: getPosPurchaseReference(order) });
 import { fetchBdmposOrders, completeBdmposOrder, callBdmposWooApi } from '../../../lib/bdmpos-core';
 
 export default async function handler(req, res) {
@@ -23,12 +23,14 @@ export default async function handler(req, res) {
         perPage: req.query?.per_page || 50,
         after: req.query?.after,
         before: req.query?.before,
-        status: req.query?.status
+        status: req.query?.status,
+        source: req.query?.source
       });
+      if (['pos', 'online'].includes(req.query?.source) && data.source_filter !== req.query.source) throw new Error('Update BDM POS Core voor de nieuwe bestelfilters.');
       return res.status(200).json({
         success: true,
         count: data.orders.length,
-        total: Number(data.total || data.orders.length),
+        total: Number(data.total ?? data.orders.length),
         total_pages: Number(data.total_pages || 1),
         orders: data.orders.map(withPurchaseReference),
         source: 'bdmpos-core',
@@ -59,6 +61,8 @@ export default async function handler(req, res) {
 
   const authHeader = 'Basic ' + Buffer.from(`${consumerKey}:${consumerSecret}`).toString('base64');
   const httpsAgent = getWooHttpsAgent();
+
+  if (method === 'GET' && ['pos', 'online'].includes(req.query?.source)) return res.status(503).json({ success: false, error: 'Bestelfilters vereisen BDM POS Core.' });
 
   // GET: Bestellingen ophalen
   if (method === 'GET') {
