@@ -3,6 +3,7 @@ import { useRouter } from 'next/router';
 import Link from 'next/link';
 import React from 'react';
 import OrderCorrection from '../components/OrderCorrection';
+import PaidSaleRecovery from '../components/PaidSaleRecovery';
 import { getPosPurchaseReference, isPosPurchase } from '../lib/pos-purchase-reference.mjs';
 
 function CoreDiagnosticsPanel() {
@@ -749,6 +750,7 @@ export default function AdminDashboard() {
         <button onClick={() => setActiveTab('sumup')} className={`px-3 sm:px-4 py-2 rounded text-xs font-bold transition whitespace-nowrap ${activeTab === 'sumup' ? 'bg-red-600 text-white' : 'bg-gray-100 text-gray-700'}`}>💳 SumUp</button>
         <button onClick={() => setActiveTab('core')} className={`px-3 sm:px-4 py-2 rounded text-xs font-bold transition whitespace-nowrap ${activeTab === 'core' ? 'bg-red-600 text-white' : 'bg-gray-100 text-gray-700'}`}>🔌 Core-test</button>
         <button onClick={() => setActiveTab('orders')} className={`px-3 sm:px-4 py-2 rounded text-xs font-bold transition whitespace-nowrap ${activeTab === 'orders' ? 'bg-red-600 text-white' : 'bg-gray-100 text-gray-700'}`}>📦 Bestellingen</button>
+        <button onClick={() => setActiveTab('paid-sales')} className={`px-3 sm:px-4 py-2 rounded text-xs font-bold transition whitespace-nowrap ${activeTab === 'paid-sales' ? 'bg-red-600 text-white' : 'bg-gray-100 text-gray-700'}`}>⚠️ Bestelherstel</button>
         <button onClick={() => setActiveTab('inventory')} className={`px-3 sm:px-4 py-2 rounded text-xs font-bold transition whitespace-nowrap ${activeTab === 'inventory' ? 'bg-red-600 text-white' : 'bg-gray-100 text-gray-700'}`}>📦 Voorraad & Variaties</button>
         <button onClick={() => { setActiveTab('exclusions'); if (selectedCatalogStoreId) fetchCatalogExclusions(selectedCatalogStoreId); }} className={`px-3 sm:px-4 py-2 rounded text-xs font-bold transition whitespace-nowrap ${activeTab === 'exclusions' ? 'bg-red-600 text-white' : 'bg-gray-100 text-gray-700'}`}>🚫 Productuitsluitingen</button>
       </div>
@@ -1069,7 +1071,9 @@ export default function AdminDashboard() {
             )}
 
             {correctingOrderId !== null && <OrderCorrection key={correctingOrderId} orderId={correctingOrderId} products={allCatalogProducts.length ? allCatalogProducts : products} onClose={() => setCorrectingOrderId(null)} onSaved={(updated, refreshFailed) => { setCorrectingOrderId(null); orderRequest.current++; orderInFlight.current = false; setOrdersLoading(false); orderPageCache.current.clear(); if (updated) setOrders(current => current.map(o => Number(o.id) === Number(updated.id) ? { ...o, total: updated.total ?? o.total, status: updated.status ?? o.status } : o)); if (refreshFailed) setOrdersError('Correctie opgeslagen in WooCommerce. Overzicht wordt opnieuw gesynchroniseerd.'); fetchOrders(false, refreshFailed === true); }} />}
-            {activeTab === 'orders' && (
+            {activeTab === 'paid-sales' && <PaidSaleRecovery />}
+
+             {activeTab === 'orders' && (
               <div className="bg-white rounded-lg shadow p-4 sm:p-6">
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
                   <div>
