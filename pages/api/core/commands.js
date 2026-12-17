@@ -42,6 +42,10 @@ const innerMethod = "COALESCE(JSON_UNQUOTE(JSON_EXTRACT(payload,'$.body.method')
 const read = "(action='core.request' AND ((" + method + "='GET' AND " + route + "<>'/bdmpos/v1/woocommerce') OR (" + method + "='POST' AND " + route + "='/bdmpos/v1/woocommerce' AND " + innerMethod + "='GET')))";
 const bulk = "(" + read + " AND " + route + " IN ('/bdmpos/v1/orders','/bdmpos/v1/catalog','/bdmpos/v1/categories','/bdmpos/v1/customers','/bdmpos/v1/stock','/bdmpos/v1/orders/index'))";
 
+// The claim lock already serializes the small critical section. Repeated idle
+// polls must not write heartbeats and sweep every lease on every request.
+let lastLeaseSweep = 0;
+const lastHeartbeat = new Map();
 async function claimCommands(lane = 'legacy') {
   const connection = await db.getConnection();
   let acquired = false, reusable = true;
@@ -51,16 +55,21 @@ async function claimCommands(lane = 'legacy') {
     acquired = Number(locks[0]?.acquired) === 1;
     if (!acquired) return [];
     await connection.beginTransaction();
-    if (lane !== 'legacy') await connection.execute('INSERT INTO pos_core_worker_heartbeat(lane,last_seen) VALUES (?,CURRENT_TIMESTAMP()) ON DUPLICATE KEY UPDATE last_seen=CURRENT_TIMESTAMP()',[lane]);
-    await connection.query(
-      "UPDATE pos_core_commands SET status=IF(attempts>=5,'failed','pending'), last_error=IF(attempts>=5,'Read lease expired after maximum attempts',last_error), claimed_at=NULL WHERE status='processing' AND claimed_at<DATE_SUB(CURRENT_TIMESTAMP(),INTERVAL 5 MINUTE) AND " + read
-    );
-    // A worker might have committed a WooCommerce mutation but lost its ACK.
-    // Preserve the command for reconciliation; a late ACK is still accepted.
-    await connection.query(
-      "UPDATE pos_core_commands SET status='review',last_error='Worker lease expired: mutation outcome uncertain; verify before retrying' WHERE status='processing' AND claimed_at<DATE_SUB(CURRENT_TIMESTAMP(),INTERVAL 5 MINUTE) AND NOT " + read
-    );
-    const [active] = await connection.query(
+    const now = Date.now();
+    const updateHeartbeat = lane !== 'legacy' && now - (lastHeartbeat.get(lane) || 0) >= 5000;
+    const sweepLeases = now - lastLeaseSweep >= 15000;
+    if (updateHeartbeat) await connection.execute('INSERT INTO pos_core_worker_heartbeat(lane,last_seen) VALUES (?,CURRENT_TIMESTAMP()) ON DUPLICATE KEY UPDATE last_seen=CURRENT_TIMESTAMP()',[lane]);
+    if (sweepLeases) {
+      await connection.query(
+        "UPDATE pos_core_commands SET status=IF(attempts>=5,'failed','pending'), last_error=IF(attempts>=5,'Read lease expired after maximum attempts',last_error), claimed_at=NULL WHERE status='processing' AND claimed_at<DATE_SUB(CURRENT_TIMESTAMP(),INTERVAL 5 MINUTE) AND " + read
+      );
+      // A worker might have committed a WooCommerce mutation but lost its ACK.
+      // Preserve the command for reconciliation; a late ACK is still accepted.
+      await connection.query(
+        "UPDATE pos_core_commands SET status='review',last_error='Worker lease expired: mutation outcome uncertain; verify before retrying' WHERE status='processing' AND claimed_at<DATE_SUB(CURRENT_TIMESTAMP(),INTERVAL 5 MINUTE) AND NOT " + read
+      );
+    }
+    const [active] = lane === 'read' ? [[]] : await connection.query(
       "SELECT id FROM pos_core_commands WHERE status='processing' AND NOT "+read+" LIMIT 1 FOR UPDATE"
     );
     // The VPS executors handle Core REST requests only. Legacy actions continue
@@ -92,6 +101,8 @@ async function claimCommands(lane = 'legacy') {
       );
     }
     await connection.commit();
+    if (sweepLeases) lastLeaseSweep = now;
+    if (updateHeartbeat) lastHeartbeat.set(lane,now);
     return rows.map(({priority,attempts,...command}) => ({...command,attempt:Number(attempts)+1}));
   } catch (error) {
     await connection.rollback();
