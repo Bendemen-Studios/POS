@@ -1072,7 +1072,7 @@ export default function AdminDashboard() {
                             </select>
                           </td>
                           <td className="p-3 font-bold text-red-600">€{parseFloat(o.total || 0).toFixed(2)}</td>
-                          <td className="p-3"><button type="button" className="border rounded px-2 py-1 font-bold" onClick={() => setCorrectingOrderId(o.id)}>Bewerken</button></td>
+                          <td className="p-3">{o.status === 'completed' && <button type="button" className="border rounded px-2 py-1 font-bold" onClick={() => setCorrectingOrderId(o.id)}>Bewerken</button>}</td>
                         </tr>
                       ))}
                       {!ordersLoading && !ordersError && currentOrders.length === 0 && (
