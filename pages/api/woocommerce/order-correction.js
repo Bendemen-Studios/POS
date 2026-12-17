@@ -1,3 +1,4 @@
+import { invalidateOrderPages } from '../../../lib/order-page-cache';
 import { createHash } from 'crypto';
 import { requireSession } from '../../../lib/session';
 import { correctBdmposOrder } from '../../../lib/bdmpos-core';
@@ -38,6 +39,7 @@ export default async function handler(req, res) {
       params = { product_id, variation_id };
     }
     const result = await correctBdmposOrder(id, body, params);
+    if (req.method === 'POST') await invalidateOrderPages();
     return res.status(200).json(result);
   } catch (error) {
     const status = Number(error.response?.status);
