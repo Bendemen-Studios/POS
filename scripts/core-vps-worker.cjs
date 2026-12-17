@@ -31,7 +31,7 @@ const remote = axios.create({
 });
 const local = axios.create({headers,timeout:6000,maxRedirects:0,proxy:false,maxBodyLength:8*1024*1024});
 const endpoints=['http://127.0.0.1:3000/api/core/commands','http://127.0.0.1:3001/api/core/commands'];
-let stopping=false, activeEndpoint=0, healthyUntil=0;
+let stopping=false, activeEndpoint=0, healthyUntil=0, queueVerified=false;
 process.on('SIGINT',()=>{stopping=true;});
 process.on('SIGTERM',()=>{stopping=true;});
 
@@ -44,14 +44,18 @@ async function checkCore() {
   healthyUntil=Date.now()+30000;
   return response.data.version || 'unknown';
 }
+async function probeEndpoint(i) {
+  const r=await local.get(endpoints[i],{params:{action:'probe'}});
+  return r.data?.authenticated===true && r.data.worker_lanes===1;
+}
 async function probeQueue() {
-  for (let i=0;i<endpoints.length;i++) {
+  for (let offset=0;offset<endpoints.length;offset++) {
+    const i=(activeEndpoint+offset)%endpoints.length;
     try {
-      const r=await local.get(endpoints[i],{params:{action:'probe'}});
-      if(r.data?.authenticated===true) {activeEndpoint=i;return;}
+      if(await probeEndpoint(i)) {activeEndpoint=i;queueVerified=true;return;}
     } catch (_) {}
   }
-  throw new Error('Neither local POS command endpoint is reachable.');
+  throw new Error('Neither local POS command endpoint supports VPS worker lanes. Update both POS instances first.');
 }
 async function pull() {
   try {
@@ -62,6 +66,7 @@ async function pull() {
     // A lost claim response could already have reserved a command. Do not
     // immediately replay the claim against the other POS instance.
     activeEndpoint=(activeEndpoint+1)%endpoints.length;
+    queueVerified=false;
     throw e;
   }
 }
@@ -69,7 +74,9 @@ async function acknowledge(command,ack) {
   const body={command_id:command.command_id,attempt:command.attempt,...ack};
   for(let i=0;i<4;i++) {
     try {
-      const r=await local.post(endpoints[(activeEndpoint+i)%endpoints.length],body,{params:{action:'ack'}});
+      const endpoint=(activeEndpoint+i)%endpoints.length;
+      if(!await probeEndpoint(endpoint))continue;
+      const r=await local.post(endpoints[endpoint],body,{params:{action:'ack'}});
       if(r.data?.success===true)return true;
     } catch (_) {}
     await sleep(1000);
@@ -121,6 +128,7 @@ async function main() {
   while(!stopping) {
     try {
       if(Date.now()>=healthyUntil)await checkCore();
+      if(!queueVerified)await probeQueue();
       if(stopping)break;
       const command=await pull();
       if(command)await execute(command);else await sleep(1000+Math.floor(Math.random()*500));
