@@ -9,7 +9,7 @@ import { checkPosConnection, getPosConnectionSnapshot } from '../lib/pos-connect
 
 import { readSaleQueue, readSaleJournal, saleKey, saleFingerprint, beginSaleJournal, confirmAndQueueSale, discardUnpaidJournal, prepareQueuedSales, settleQueuedSale, saleForRegistration, localRegistrationFailure } from '../lib/pos-sale-queue.mjs';
 
-export default function POSHome() {
+export default function POSHome({ globalNoticeOpen = false } = {}) {
   const router = useRouter();
   const effectCallbacks = useRef({});
   const [currentUser, setCurrentUser] = useState(null);
@@ -732,7 +732,7 @@ export default function POSHome() {
       selectedProductForVariations, openAmountProduct, showCustomModal,
       showStoreModal, stockWarningModal.show,
       completedOrderForReceipt && ['cash','sumup'].includes(completedOrderForReceipt.paymentDetails?.method),
-      checkoutStatus?.message
+      checkoutStatus?.message, globalNoticeOpen
     ]
   });
   // Long-lived effects read current callbacks without restarting timers on every render.
