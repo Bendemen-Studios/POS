@@ -57,12 +57,13 @@ export default async function handler(req, res) {
   };
 
   const cache = getCache(requestedStoreId);
-  const forceRefresh = req.query?.refresh === '1' || req.query?.fresh === '1' || req.query?.preload === '1' || req.query?._sync != null;
+  const forceRefresh = req.query?.refresh === '1' || req.query?.fresh === '1';
+  const coreEnabled = Boolean(process.env.BDMPOS_CORE_URL && process.env.BDMPOS_CORE_SECRET);
   const cacheAge = Date.now() - cache.updatedAt;
 
   // Normal POS requests get the warmed VPS cache immediately. Explicit
   // refresh/preload requests rebuild it from WooCommerce.
-  if (!forceRefresh && cache.data && cacheAge < SERVER_CACHE_TTL) {
+  if (!coreEnabled && !forceRefresh && cache.data && cacheAge < SERVER_CACHE_TTL) {
     res.setHeader('Cache-Control', 'private, max-age=0, stale-while-revalidate=300');
     res.setHeader('X-POS-Product-Cache', 'HIT');
     return res.status(200).json(formatResponse(cache.data));
@@ -110,7 +111,7 @@ export default async function handler(req, res) {
         catalogCategories: coreCatalog.categories,
         categoryRules: exclusions.categoryRules || {},
         store_id: requestedStoreId,
-        cached_at: new Date().toISOString(),
+        cached_at: new Date(coreCatalog.updatedAt || Date.now()).toISOString(),
         source: 'bdmpos-core',
         stale: Boolean(coreCatalog.stale)
       };
@@ -301,7 +302,7 @@ export default async function handler(req, res) {
     return res.status(200).json(formatResponse(data));
   } catch (error) {
     // Manual syncs must never report success when only stale VPS cache is available.
-    if (cache.data && req.query?.fresh !== '1') {
+    if (cache.data && !forceRefresh && !coreEnabled) {
       res.setHeader('X-POS-Product-Cache', 'STALE');
       return res.status(200).json({ ...formatResponse(cache.data), stale: true });
     }
