@@ -15,7 +15,7 @@ export default function PosNotice({ type = 'warning', title, children, onDismiss
   </div>;
 }
 
-export function PosToast({ notice, onDismiss }) {
+export function PosToast({ notice, onDismiss, placement = 'top' }) {
   const type = noticeType(notice);
   useEffect(() => {
     if (!notice || type !== 'success') return;
@@ -23,7 +23,7 @@ export function PosToast({ notice, onDismiss }) {
     return () => clearTimeout(timer);
   }, [notice, type, onDismiss]);
   if (!notice?.message) return null;
-  return <div className="fixed top-3 left-3 right-3 z-[100] mx-auto max-w-lg pointer-events-none">
+  return <div className={'fixed left-3 right-3 z-[100] mx-auto max-w-lg pointer-events-none ' + (placement === 'bottom' ? 'bottom-3' : 'top-3')}>
     <PosNotice type={type} title={notice.title} onDismiss={onDismiss} className="shadow-xl pointer-events-auto">
       {noticeText(notice.message)}
     </PosNotice>
