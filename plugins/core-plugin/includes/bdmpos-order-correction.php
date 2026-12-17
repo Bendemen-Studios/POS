@@ -1,7 +1,7 @@
 <?php
 /**
  * Administrator-initiated POS order corrections.
- * Paid orders retain their recorded amounts, taxes, customer and payment.
+ * Correct completed sales in place while preserving the original payment record.
  */
 if ( ! defined( 'ABSPATH' ) ) { exit; }
 
@@ -34,9 +34,16 @@ function bdmpos_correction_snapshot( WC_Order $order ) {
 		'paid' => $paid,
 		'total' => $order->get_total(),
 		'currency' => $order->get_currency(),
+		'customer_id' => (int) $order->get_customer_id(),
+		'points_earned' => bdmpos_correction_earned( $order ),
+		'points_redeemed' => bdmpos_correction_redeemed( $order ),
+		'original_total' => $order->get_meta( '_bdmpos_original_sale_total', true ),
+		'payment_method' => $order->get_payment_method(),
+		'payment_method_title' => $order->get_payment_method_title(),
+		'original_payment' => $order->get_meta( '_bdmpos_original_payment', true ),
 		'lines' => $rows,
 		'fees' => array_values( array_map( static function ( $item ) {
-			return array( 'name' => $item->get_name(), 'total' => $item->get_total() );
+			return array( 'id' => $item->get_id(), 'name' => $item->get_name(), 'total' => $item->get_total(), 'amount' => $item->get_amount(), 'tax_status' => $item->get_tax_status(), 'tax_class' => $item->get_tax_class() );
 		}, $order->get_items( 'fee' ) ) ),
 	);
 	$snapshot['version'] = hash( 'sha256', wp_json_encode( array( $snapshot, $modified ? $modified->getTimestamp() : 0, $order->get_customer_id(), $order->get_payment_method(), $order->get_total_refunded() ) ) );
@@ -47,8 +54,8 @@ function bdmpos_correction_eligible( WC_Order $order ) {
 	if ( ! $order->get_meta( '_pos_store_id', true ) ) {
 		return bdmpos_correction_error( 'Alleen bestellingen uit de POS kunnen hier worden gecorrigeerd.' );
 	}
-	if ( ! $order->has_status( array( 'pending', 'on-hold', 'processing', 'completed' ) ) || $order->get_refunds() ) {
-		return bdmpos_correction_error( 'Deze status of een bestaande terugbetaling verhindert een veilige correctie.' );
+	if ( ! $order->has_status( 'completed' ) || $order->get_refunds() ) {
+		return bdmpos_correction_error( 'Alleen afgeronde POS-bestellingen zonder bestaande terugbetaling kunnen worden gecorrigeerd.' );
 	}
 	if ( $order->get_items( 'coupon' ) ) {
 		return bdmpos_correction_error( 'Bestellingen met coupons moeten in WooCommerce worden gecorrigeerd.' );
@@ -56,8 +63,62 @@ function bdmpos_correction_eligible( WC_Order $order ) {
 	return true;
 }
 
-function bdmpos_correction_money( $value ) {
-	if ( ! is_string( $value ) || ! preg_match( '/^\d{1,8}(?:\.\d{1,2})?$/D', $value ) ) {
+function bdmpos_correction_earned( WC_Order $order ) {
+	return max( 0, (int) $order->get_meta( '_wc_points_earned', true ), (int) $order->get_meta( '_bdm_pos_points_awarded', true ) );
+}
+
+function bdmpos_correction_redeemed( WC_Order $order ) {
+	return max( 0, (int) $order->get_meta( '_wc_points_redeemed', true ), (int) $order->get_meta( '_bdm_points_redeemed', true ) );
+}
+
+/** Existing POS rule: one point per full euro, rounding up from 51 cents. */
+function bdmpos_correction_points_target( $total ) {
+	$cents = max( 0, (int) round( (float) $total * 100 ) );
+	return intdiv( $cents, 100 ) + ( $cents % 100 >= 51 ? 1 : 0 );
+}
+
+/** Adjust the ledger once by the net difference, retaining the two components in the audit. */
+function bdmpos_correction_points( WC_Order $order, $earned_before, $redeemed_before, $redeemed_after, $request_id ) {
+	$customer = (int) $order->get_customer_id();
+	$earned_after = $customer ? bdmpos_correction_points_target( $order->get_total() ) : 0;
+	if ( ! $customer ) {
+		if ( $redeemed_after || $redeemed_before || $earned_before ) { throw new DomainException( 'Er zijn punten gekoppeld aan een bestelling zonder klant.' ); }
+		return array( 'earned' => 0, 'redeemed' => 0, 'delta' => 0 );
+	}
+	if ( ! class_exists( 'WC_Points_Rewards_Manager' ) ) {
+		throw new DomainException( 'WooCommerce Points & Rewards is niet beschikbaar; de correctie is niet uitgevoerd.' );
+	}
+	$delta = $earned_after - $earned_before - ( $redeemed_after - $redeemed_before );
+	$details = array(
+		'source' => 'bendemen-pos', 'request_id' => $request_id,
+		'earned_before' => $earned_before, 'earned_after' => $earned_after,
+		'redeemed_before' => $redeemed_before, 'redeemed_after' => $redeemed_after,
+	);
+	if ( $delta ) {
+		$balance = (int) WC_Points_Rewards_Manager::get_users_points( $customer );
+		// Do not consume more points than the customer has; a partial deduction
+		// would silently corrupt the accounting. The administrator can reconcile it.
+		if ( $delta < 0 && $balance < -$delta ) {
+			throw new DomainException( 'De klant heeft onvoldoende punten om het verschil af te boeken. Corrigeer eerst het puntensaldo.' );
+		}
+		$result = $delta > 0
+			? WC_Points_Rewards_Manager::increase_points( $customer, $delta, 'bdm-pos-order-correction', $details, $order->get_id() )
+			: WC_Points_Rewards_Manager::decrease_points( $customer, -$delta, 'bdm-pos-order-correction', $details, $order->get_id() );
+		if ( ! $result || (int) WC_Points_Rewards_Manager::get_users_points( $customer ) !== $balance + $delta ) {
+			throw new RuntimeException( 'De puntenmutatie kon niet worden bevestigd.' );
+		}
+	}
+	$order->update_meta_data( '_wc_points_earned', $earned_after );
+	$order->update_meta_data( '_bdm_pos_points_awarded', $earned_after );
+	$order->update_meta_data( '_bdm_pos_points_source', 'bendemen-pos-correction' );
+	$order->update_meta_data( '_wc_points_redeemed', $redeemed_after );
+	$order->update_meta_data( '_bdm_points_redeemed', $redeemed_after );
+	$order->update_meta_data( '_bdm_points_source', 'woocommerce-points-and-rewards' );
+	return array( 'earned' => $earned_after, 'redeemed' => $redeemed_after, 'delta' => $delta );
+}
+
+function bdmpos_correction_money( $value, $signed = false ) {
+	if ( ! is_string( $value ) || ! preg_match( $signed ? '/^-?\d{1,8}(?:\.\d{1,2})?$/D' : '/^\d{1,8}(?:\.\d{1,2})?$/D', $value ) ) {
 		throw new DomainException( 'Ongeldig regelbedrag. Gebruik een positief bedrag met maximaal twee decimalen.' );
 	}
 	return wc_format_decimal( $value, 2 );
@@ -81,10 +142,7 @@ function bdmpos_correction_stock( WC_Order_Item_Product $item, $target, $adjust 
 		return;
 	}
 	if ( $previous === $target ) { return; }
-	$stock_product = wc_get_product( $product->get_stock_managed_by_id() );
-	if ( $target > $previous && $stock_product && ! $product->backorders_allowed() && (float) $stock_product->get_stock_quantity() < $target - $previous ) {
-		throw new DomainException( 'Onvoldoende voorraad voor ' . $product->get_name() . '.' );
-	}
+	// A historical correction records an actual sale, even if stock becomes negative.
 	$result = wc_maybe_adjust_line_item_product_stock( $item, $target );
 	if ( is_wp_error( $result ) || false === $result || (int) $item->get_meta( '_reduced_stock', true ) !== $target ) {
 		throw new RuntimeException( 'Voorraadaanpassing mislukt voor ' . $product->get_name() . '.' );
@@ -106,10 +164,12 @@ function bdmpos_correct_order( WP_REST_Request $request ) {
 	$version = (string) $request->get_param( 'version' );
 	$request_id = (string) $request->get_param( 'request_id' );
 	$rows = $request->get_param( 'lines' );
-	if ( '' === $actor || '' === $reason || strlen( $reason ) > 500 || ! preg_match( '/^[a-f0-9]{64}$/D', $version ) || ! preg_match( '/^[a-f0-9]{64}$/D', $request_id ) || ! is_array( $rows ) || ! count( $rows ) || count( $rows ) > 200 ) {
-		return bdmpos_correction_error( 'Reden, versie en minimaal één geldige productregel zijn verplicht.' );
+	$fees = $request->get_param( 'fees' );
+	$redeemed = $request->get_param( 'points_redeemed' );
+	if ( '' === $actor || '' === $reason || strlen( $reason ) > 500 || ! preg_match( '/^[a-f0-9]{64}$/D', $version ) || ! preg_match( '/^[a-f0-9]{64}$/D', $request_id ) || ! is_array( $rows ) || count( $rows ) > 200 || ! is_array( $fees ) || count( $fees ) > 100 || ! is_int( $redeemed ) || $redeemed < 0 || $redeemed > 1000000 ) {
+		return bdmpos_correction_error( 'Reden, versie, geldige productregels, kortingen en punten zijn verplicht.' );
 	}
-	$digest = hash( 'sha256', wp_json_encode( array( $version, $actor, $reason, $rows ) ) );
+	$digest = hash( 'sha256', wp_json_encode( array( $version, $actor, $reason, $rows, $fees, $redeemed ) ) );
 	$meta_key = '_bdmpos_correction_' . $request_id;
 
 	// Serialize POS corrections for this order, including delayed queue retries.
@@ -133,7 +193,7 @@ function bdmpos_correct_order( WP_REST_Request $request ) {
 		if ( ! hash_equals( $before['version'], $version ) ) {
 			return bdmpos_correction_error( 'De bestelling is ondertussen gewijzigd. Open de bestelling opnieuw.', 409 );
 		}
-		$paid = $before['paid'];
+		if ( $redeemed && ! $before['customer_id'] ) { throw new DomainException( 'Punten inwisselen vereist een gekoppelde klant.' ); }
 		$existing = $order->get_items( 'line_item' );
 		$plans = array();
 		$seen = array();
@@ -152,27 +212,49 @@ function bdmpos_correct_order( WP_REST_Request $request ) {
 			$replace = ! $old || (int) $old->get_product_id() !== $row['product_id'] || (int) $old->get_variation_id() !== $row['variation_id'];
 			$amount = bdmpos_correction_money( $row['total'] ?? null );
 			$product = $replace ? bdmpos_correction_product( $row['product_id'], $row['variation_id'] ) : null;
-			if ( $paid ) {
-				if ( ! $old || $amount !== wc_format_decimal( $old->get_total(), 2 ) ) { throw new DomainException( 'Bij een betaalde bestelling moeten de oorspronkelijke regelbedragen behouden blijven.' ); }
-				if ( $replace ) {
-					$old_product = $old->get_product();
-					if ( ! $old_product || $product->get_tax_class() !== $old->get_tax_class() || $product->get_tax_status() !== $old_product->get_tax_status() ) {
-						throw new DomainException( 'Een betaald artikel mag alleen worden vervangen door een artikel met dezelfde btw-klasse en btw-status.' );
-					}
-				}
-			}
 			$plans[] = array( 'old' => $old, 'product' => $product, 'replace' => $replace, 'quantity' => $qty, 'total' => $amount );
 		}
-		if ( $paid && count( $seen ) !== count( $existing ) ) { throw new DomainException( 'Bij een betaalde bestelling kunnen regels niet worden toegevoegd of verwijderd.' ); }
-		if ( ! $paid && ( $order->get_meta( '_bdm_points_redeemed', true ) || $order->get_meta( '_wc_points_redeemed', true ) ) ) {
-			throw new DomainException( 'Een onbetaalde bestelling met ingewisselde punten moet in WooCommerce worden gecorrigeerd.' );
+		$stock_reduced = true;
+		$fee_items = $order->get_items( 'fee' );
+		$fee_plans = array();
+		$fee_seen = array();
+		$gross_cents = 0;
+		foreach ( $plans as $plan ) { $gross_cents += (int) round( (float) $plan['total'] * 100 ); }
+		$discount_cents = $redeemed * 5;
+		foreach ( $fees as $fee ) {
+			if ( ! is_array( $fee ) || ! isset( $fee['id'], $fee['name'], $fee['total'] ) || ! is_int( $fee['id'] ) || $fee['id'] < 0 || ! is_string( $fee['name'] ) ) {
+				throw new DomainException( 'Ongeldige toeslag of korting.' );
+			}
+			$fee_id = $fee['id'];
+			$name = sanitize_text_field( $fee['name'] );
+			if ( ! $name || strlen( $name ) > 200 || 'punten ingewisseld' === strtolower( $name ) || ( $fee_id && ( ! isset( $fee_items[ $fee_id ] ) || isset( $fee_seen[ $fee_id ] ) || 'punten ingewisseld' === strtolower( $fee_items[ $fee_id ]->get_name() ) ) ) ) {
+				throw new DomainException( 'Ongeldige of dubbele toeslag. Gebruik het puntenveld voor puntenkorting.' );
+			}
+			$amount = bdmpos_correction_money( $fee['total'], true );
+			$cents = (int) round( (float) $amount * 100 );
+			if ( $cents >= 0 ) { $gross_cents += $cents; } else { $discount_cents -= $cents; }
+			if ( $fee_id ) { $fee_seen[ $fee_id ] = true; }
+			$fee_plans[] = array( 'id' => $fee_id, 'name' => $name, 'total' => $amount );
 		}
-		$stock_reduced = $paid || $order->has_status( 'on-hold' ) || WC_Data_Store::load( 'order' )->get_stock_reduced( $id );
-		$changed = count( $seen ) !== count( $existing );
+		if ( $discount_cents > $gross_cents ) { throw new DomainException( 'De kortingen zijn hoger dan het subtotaal.' ); }
+		if ( $redeemed ) {
+			$fee_plans[] = array( 'id' => 0, 'name' => 'Punten Ingewisseld', 'total' => wc_format_decimal( -$redeemed * 0.05, 2 ) );
+		}
+		$changed = count( $seen ) !== count( $existing ) || $redeemed !== $before['points_redeemed'] || count( $fee_plans ) !== count( $fee_items );
 		foreach ( $plans as $plan ) {
 			$old = $plan['old'];
 			if ( $plan['replace'] || (int) $old->get_quantity() !== $plan['quantity'] || wc_format_decimal( $old->get_total(), 2 ) !== $plan['total'] ) { $changed = true; }
 		}
+		foreach ( $fee_plans as $fee ) {
+			$old = $fee['id'] ? $fee_items[ $fee['id'] ] : null;
+			if ( ! $old && 'Punten Ingewisseld' === $fee['name'] ) {
+				foreach ( $fee_items as $candidate ) {
+					if ( 'punten ingewisseld' === strtolower( $candidate->get_name() ) ) { $old = $candidate; break; }
+				}
+			}
+			if ( ! $old || $old->get_name() !== $fee['name'] || wc_format_decimal( $old->get_total(), 2 ) !== $fee['total'] ) { $changed = true; }
+		}
+		if ( ! $changed && $before['customer_id'] && $before['points_earned'] !== bdmpos_correction_points_target( $before['total'] ) ) { $changed = true; }
 		if ( ! $changed ) { throw new DomainException( 'Er zijn geen wijzigingen ingevuld.' ); }
 
 		// All request validation precedes writes. Transaction covers WooCommerce
@@ -198,19 +280,18 @@ function bdmpos_correct_order( WP_REST_Request $request ) {
 					$order->remove_item( $old->get_id() );
 				}
 				$item->set_quantity( $qty );
-				$item->set_subtotal( $paid ? $old->get_subtotal() : $plan['total'] );
-				$item->set_total( $paid ? $old->get_total() : $plan['total'] );
-				if ( $paid ) { $item->set_taxes( $old->get_taxes() ); }
-				$order->add_item( $item );
+				$item->set_subtotal( $plan['total'] );
+				$item->set_total( $plan['total'] );
 				$item->set_order_id( $id );
 				$item->save();
+				$order->add_item( $item );
 				bdmpos_correction_stock( $item, $qty, $stock_reduced );
 			} else {
 				$qty_changed = (int) $old->get_quantity() !== $qty;
 				$amount_changed = wc_format_decimal( $old->get_total(), 2 ) !== $plan['total'];
 				if ( ! $qty_changed && ! $amount_changed ) { continue; }
 				$old->set_quantity( $qty );
-				if ( ! $paid && $amount_changed ) {
+				if ( $amount_changed ) {
 					$old->set_subtotal( $plan['total'] );
 					$old->set_total( $plan['total'] );
 				}
@@ -218,23 +299,47 @@ function bdmpos_correct_order( WP_REST_Request $request ) {
 				if ( $qty_changed ) { bdmpos_correction_stock( $old, $qty, $stock_reduced ); }
 			}
 		}
-		if ( ! $paid ) { $order->calculate_totals( true ); }
+		foreach ( $fee_items as $fee_id => $fee_item ) {
+			if ( ! isset( $fee_seen[ $fee_id ] ) ) { $order->remove_item( $fee_id ); }
+		}
+		foreach ( $fee_plans as $fee ) {
+			$item = $fee['id'] ? $fee_items[ $fee['id'] ] : new WC_Order_Item_Fee();
+			if ( ! $fee['id'] ) {
+				$item->set_tax_status( 'none' );
+				$item->set_order_id( $id );
+			}
+			$item->set_name( $fee['name'] );
+			$item->set_amount( $fee['total'] );
+			$item->set_total( $fee['total'] );
+			$item->save();
+			if ( ! $fee['id'] ) { $order->add_item( $item ); }
+		}
+		if ( '' === $order->get_meta( '_bdmpos_original_sale_total', true ) ) {
+			$order->update_meta_data( '_bdmpos_original_sale_total', $before['total'] );
+			$order->update_meta_data( '_bdmpos_original_payment', array(
+				'total' => $before['total'], 'currency' => $before['currency'],
+				'method' => $order->get_payment_method(), 'transaction_id' => $order->get_transaction_id(),
+				'cash_given' => $order->get_meta( '_pos_cash_given', true ),
+				'change_due' => $order->get_meta( '_pos_change_due', true ),
+			) );
+		}
+		// Persist the marker before WooCommerce save hooks can inspect the order.
+		$order->update_meta_data( '_bdmpos_corrected_sale', 'yes' );
+		$order->calculate_totals( true );
+		$points = bdmpos_correction_points( $order, $before['points_earned'], $before['points_redeemed'], $redeemed, $request_id );
 		$order->update_meta_data( $meta_key, $digest );
 		$order->save();
 		$after = bdmpos_correction_snapshot( $order );
-		if ( $paid && wc_format_decimal( $before['total'], 2 ) !== wc_format_decimal( $after['total'], 2 ) ) {
-			throw new RuntimeException( 'Het betaalde bedrag zou wijzigen; correctie afgebroken.' );
-		}
 		$describe = static function ( $snapshot ) {
 			return implode( '; ', array_map( static function ( $line ) {
 				return sprintf( '%s (#%d/%d) × %s, %s excl. btw', $line['name'], $line['product_id'], $line['variation_id'], $line['quantity'], $line['total'] );
 			}, $snapshot['lines'] ) );
 		};
-		$note = sprintf( "POS-correctie door %s. Reden: %s\nVoor: %s\nNa: %s\nTotaal: %s → %s %s", $actor, $reason, $describe( $before ), $describe( $after ), $before['total'], $after['total'], $after['currency'] );
+		$note = sprintf( "POS-correctie door %s. Reden: %s\nVoor: %s\nNa: %s\nTotaal: %s → %s %s\nVerdiende punten: %d → %d; ingewisseld: %d → %d; saldomutatie: %+d\nKosten/kortingen voor: %s\nKosten/kortingen na: %s\nAdministratieve correctie; geen nieuwe betaling of terugbetaling uitgevoerd.", $actor, $reason, $describe( $before ), $describe( $after ), $before['total'], $after['total'], $after['currency'], $before['points_earned'], $points['earned'], $before['points_redeemed'], $points['redeemed'], $points['delta'], wp_json_encode( $before['fees'] ), wp_json_encode( $after['fees'] ) );
 		if ( ! $order->add_order_note( $note, false, false ) ) { throw new RuntimeException( 'Correctielog kon niet worden opgeslagen.' ); }
 		if ( false === $wpdb->query( 'COMMIT' ) ) { throw new RuntimeException( 'Database-transactie kon niet worden bevestigd.' ); }
 		$transaction = false;
-		return rest_ensure_response( array( 'success' => true, 'order' => $after ) );
+		return rest_ensure_response( array( 'success' => true, 'order' => $after, 'points_delta' => $points['delta'] ) );
 	} catch ( DomainException $error ) {
 		return bdmpos_correction_error( $error->getMessage() );
 	} catch ( Throwable $error ) {
