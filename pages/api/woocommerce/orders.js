@@ -30,7 +30,8 @@ export default async function handler(req, res) {
       return res.status(200).json({
         success: true,
         count: data.orders.length,
-        total: Number(data.total ?? data.orders.length),
+        total: data.has_more ? null : Number(data.total ?? data.orders.length),
+        has_more: Boolean(data.has_more),
         total_pages: Number(data.total_pages || 1),
         orders: data.orders.map(withPurchaseReference),
         source: 'bdmpos-core',
