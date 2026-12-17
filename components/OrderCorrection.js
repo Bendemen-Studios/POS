@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useMemo } from 'react';
 
 const endpoint = '/api/woocommerce/order-correction';
 
@@ -37,10 +37,10 @@ export default function OrderCorrection({ orderId, products = [], onClose, onSav
     return () => { active = false; };
   }, [orderId]);
 
-  const choices = products.flatMap(p => p.type === 'variable'
+  const choices = useMemo(() => products.flatMap(p => p.type === 'variable'
     ? (p.variations_data || p.variations || []).filter(v => v && typeof v === 'object').map(v => ({ ...v, product_id: p.id, variation_id: v.id, name: p.name + ' — ' + (v.attributes || []).map(a => a.option).join(' / ') }))
-    : p.type === 'simple' || !p.type ? [{ ...p, product_id: p.id, variation_id: 0 }] : []);
-  const matches = choices.filter(p => [p.name, p.sku, p.barcode, p.global_unique_id].some(v => String(v || '').toLowerCase().includes(search.trim().toLowerCase()))).slice(0, 40);
+    : p.type === 'simple' || !p.type ? [{ ...p, product_id: p.id, variation_id: 0 }] : []), [products]);
+  const matches = useMemo(() => target === null ? [] : choices.filter(p => [p.name, p.sku, p.barcode, p.global_unique_id].some(v => String(v || '').toLowerCase().includes(search.trim().toLowerCase()))).slice(0, 40), [choices, search, target]);
   function selectProduct(p) {
     const key = 'new-' + nextRow.current++;
     const row = { id: 0, key, name: p.name, product_id: String(p.product_id), variation_id: String(p.variation_id), quantity: '1', total: '0.00' };
