@@ -432,13 +432,13 @@ export default function AdminDashboard() {
     }
   };
 
-  const fetchOrders = async (background = false) => {
-    if (orderInFlight.current) return null;
+  const fetchOrders = async (background = false, fresh = false) => {
+    if (orderInFlight.current && !fresh) return null;
     const requestId = ++orderRequest.current;
     orderInFlight.current = true;
     if (background !== true) setOrdersLoading(true);
     try {
-      const res = await fetch('/api/woocommerce/orders?overview=1&page=' + currentPage + '&source=' + orderSource + '&per_page=' + ordersPerPage + '&_refresh=' + Date.now(), { cache: 'no-store' });
+      const res = await fetch('/api/woocommerce/orders?overview=1&live=1&page=' + currentPage + '&source=' + orderSource + '&per_page=' + ordersPerPage + (fresh ? '&fresh=1' : '') + '&_refresh=' + Date.now(), { cache: 'no-store' });
       const responseText = await res.text();
       let data;
       try {
@@ -1068,7 +1068,7 @@ export default function AdminDashboard() {
               </div>
             )}
 
-            {correctingOrderId !== null && <OrderCorrection key={correctingOrderId} orderId={correctingOrderId} products={allCatalogProducts.length ? allCatalogProducts : products} onClose={() => setCorrectingOrderId(null)} onSaved={(updated) => { setCorrectingOrderId(null); if (!updated) { fetchOrders(); return; } orderRequest.current++; orderInFlight.current = false; setOrdersLoading(false); orderPageCache.current.clear(); setOrders(current => current.map(o => Number(o.id) === Number(updated.id) ? { ...o, total: updated.total, status: updated.status } : o)); }} />}
+            {correctingOrderId !== null && <OrderCorrection key={correctingOrderId} orderId={correctingOrderId} products={allCatalogProducts.length ? allCatalogProducts : products} onClose={() => setCorrectingOrderId(null)} onSaved={(updated, refreshFailed) => { setCorrectingOrderId(null); orderRequest.current++; orderInFlight.current = false; setOrdersLoading(false); orderPageCache.current.clear(); if (updated) setOrders(current => current.map(o => Number(o.id) === Number(updated.id) ? { ...o, total: updated.total ?? o.total, status: updated.status ?? o.status } : o)); if (refreshFailed) setOrdersError('Correctie opgeslagen in WooCommerce. Overzicht wordt opnieuw gesynchroniseerd.'); fetchOrders(false, refreshFailed === true); }} />}
             {activeTab === 'orders' && (
               <div className="bg-white rounded-lg shadow p-4 sm:p-6">
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
@@ -1077,7 +1077,7 @@ export default function AdminDashboard() {
                     <p className="text-xs text-gray-500">Automatische verversing op de achtergrond.</p>
                     {orderSync && <p className="text-xs text-gray-600" role="status">{orderSync.finished ? "Synchronisatie afgerond" : "Synchronisatie bezig"} — {orderSync.indexed.toLocaleString("nl-NL")} bestellingen opgeslagen{!orderSync.finished ? ` (batch ${orderSync.next_page})` : ""}.</p>}
                   </div>
-                  <button onClick={() => fetchOrders()} disabled={ordersLoading} className="bg-black disabled:opacity-50 text-white px-3 py-2 rounded text-xs font-bold">{ordersLoading ? 'LADEN...' : '↻ BESTELLINGEN VERVERSEN'}</button>
+                  <button onClick={() => { orderPageCache.current.clear(); fetchOrders(false, true); }} disabled={ordersLoading} className="bg-black disabled:opacity-50 text-white px-3 py-2 rounded text-xs font-bold">{ordersLoading ? 'LADEN...' : '↻ BESTELLINGEN VERVERSEN'}</button>
                 </div>
                 <div className="flex gap-2 mb-4">{[['pos','POS'],['online','Online'],['all','Alles']].map(([value,label]) => <button key={value} type="button" aria-pressed={orderSource === value} onClick={() => { if (value !== orderSource) { orderRequest.current++; setOrders([]); setOrderTotal(null); setOrderTotalPages(1); setCurrentPage(1); setOrderSource(value); } }} className={'rounded px-4 py-2 text-sm font-bold ' + (orderSource === value ? 'bg-red-600 text-white' : 'bg-gray-100')}>{label}</button>)}</div>
                 {ordersError && <p className="mb-3 rounded border border-red-200 bg-red-50 p-3 text-xs text-red-700">{ordersError}</p>}
