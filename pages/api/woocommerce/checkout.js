@@ -128,6 +128,7 @@ export default async function handler(req, res) {
     const sale=rows[0];
     if(sale) {
       if(String(sale.store_id)!==String(req.body?.storeId||1))return res.status(403).json({success:false,error:'Dit bestel-ID hoort bij een ander filiaal.'});
+      if(sale.status==='archived')return res.status(409).json({success:false,archived:true,error:'Deze verkoop is door een beheerder uit Bestelherstel verwijderd. Niet opnieuw betalen.'});
       if(sale.status==='complete'&&sale.woo_order_id)return res.status(200).json({success:true,idempotent:true,order:{id:Number(sale.woo_order_id),status:'completed'}});
       return res.status(409).json({success:false,retryable:true,processing:sale.status!=='review',error:sale.status==='review'?'Deze verkoop vereist controle in Admin → Bestelherstel. Betaal niet opnieuw.':'Deze betaalde verkoop wordt al op de POS-server verwerkt.'});
     }
@@ -193,6 +194,7 @@ export async function executeAuthorizedCheckout(req, res) {
 
   try {
     const claim = await claimOrder(clientOrderId);
+    if (claim.archived) return res.status(409).json({ success: false, archived: true, error: 'Deze verkoop is door een beheerder uit Bestelherstel verwijderd. Niet opnieuw betalen.' });
 
     if (claim.completed) {
       // Verify the WooCommerce order before reporting success. A stale local
