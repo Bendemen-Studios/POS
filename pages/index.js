@@ -157,7 +157,10 @@ export default function POSHome({ globalNoticeOpen = false } = {}) {
             const data = await res.json().catch(() => ({}));
             const sale=data.sale;
             if (res.ok && data.success && sale?.clientOrderId===id) {
-              if(sale.status==='complete' && sale.wooOrderId) {
+              if(sale.status==='archived') {
+                // A manager removed this recovery entry, not a confirmed sale.
+                updateQueueCount(await settleQueuedSale(localStorage,navigator.locks,id,{archived:true}));
+              } else if(sale.status==='complete' && sale.wooOrderId) {
                 updateQueueCount(await settleQueuedSale(localStorage,navigator.locks,id,{confirmed:true}));
                 successCount++;
                 confirmedItems.push(...(order.orderItems||[]));
