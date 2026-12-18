@@ -5,7 +5,7 @@ export default async function handler(req,res) {
   res.setHeader('Cache-Control','no-store');
   const user=await requireSession(req,res,{roles:['admin','super_admin','administrator']});if(!user)return;
   try {
-    if(req.method==='GET')return res.status(200).json({success:true,...await listPaidSales({id:req.query.id,includeComplete:req.query.complete==='1',includeArchived:req.query.archived==='1'})});
+    if(req.method==='GET')return res.status(200).json({success:true,...await listPaidSales({id:req.query.id,includeComplete:req.query.complete==='1',archivedOnly:req.query.archived==='1'})});
     if(req.method==='POST') {
       const {action,id,reason,items,wooOrderId,confirmed,localPayload}=req.body||{};
       const sale=action==='retry'?await adminRetryPaidSale(id,user,reason):
