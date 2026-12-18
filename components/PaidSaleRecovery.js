@@ -22,7 +22,7 @@ export default function PaidSaleRecovery({ recoveryToken = null, onSessionExpire
     try {
       return await requestJson(url,{...options,redirect:'error',headers:{...options.headers,...(scoped?{'X-BDM-Recovery-Session':recoveryToken}:{})}});
     } catch(e) {
-      if(e.recoveryExpired&&scoped)onSessionExpired?.();
+      if(e.recoveryExpired&&scoped)onSessionExpired?.(recoveryToken);
       throw e;
     }
   },[recoveryToken,onSessionExpired]);
