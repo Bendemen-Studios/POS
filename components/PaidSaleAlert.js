@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import Link from 'next/link';
-import { canManagePaidSales, pendingReviewIds, reviewId } from '../lib/pos-notice.mjs';
+import { pendingReviewIds, reviewId } from '../lib/pos-notice.mjs';
 
 const ACK_KEY = 'pos_acknowledged_sale_reviews';
 
@@ -43,7 +43,7 @@ export default function PaidSaleAlert({ orders, user, blocked = false }) {
     const timer = setTimeout(() => setIdleReady(true), 750);
     return () => clearTimeout(timer);
   }, [eligible]);
-  const canManage = canManagePaidSales(user);
+
 
   useEffect(() => {
     try {
@@ -77,7 +77,12 @@ export default function PaidSaleAlert({ orders, user, blocked = false }) {
     };
   }, [open]);
 
-  const dismiss = () => setAcknowledged(prev => [...new Set([...(prev || []), ...newIds])]);
+  const dismiss = () => {
+    const next = [...new Set([...(acknowledged || []), ...newIds])];
+    // Persist before navigation unmounts the cashier page.
+    try { sessionStorage.setItem(ACK_KEY, JSON.stringify(next)); } catch {}
+    setAcknowledged(next);
+  };
   const handleKeyDown = event => {
     if (event.key === 'Escape') { event.preventDefault(); dismiss(); return; }
     if (event.key !== 'Tab') return;
@@ -105,7 +110,7 @@ export default function PaidSaleAlert({ orders, user, blocked = false }) {
           </div>)}
         </div>
         <div className="space-y-2">
-          {canManage && <Link href="/admin?tab=paid-sales" className="block text-center bg-red-700 hover:bg-red-800 text-white px-3 py-3 rounded-lg font-bold text-sm">Open Bestelherstel</Link>}
+          <Link href={{pathname:'/bestelherstel',query:{order:reviewId(newOrders[0])}}} onClick={dismiss} className="block text-center bg-red-700 hover:bg-red-800 text-white px-3 py-3 rounded-lg font-bold text-sm">Open Bestelherstel – beheerder aanmelden</Link>
           <button ref={closeRef} type="button" onClick={dismiss} className="block w-full border border-red-700 bg-white hover:bg-red-100 rounded-lg p-3 font-bold text-sm">Begrepen – verder met de kassa</button>
           <p className="text-xs">De melding verdwijnt na sluiten. De bestelling blijft beschikbaar in Bestelherstel.</p>
         </div>
