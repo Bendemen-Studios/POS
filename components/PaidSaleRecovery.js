@@ -1,4 +1,4 @@
-import PosNotice from './PosNotice';
+import PosNotice, { PosToast } from './PosNotice';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { readSaleQueue, prepareQueuedSales, saleForRegistration, settleQueuedSale, saleKey } from '../lib/pos-sale-queue.mjs';
 
@@ -22,6 +22,7 @@ export default function PaidSaleRecovery() {
   const [detail,setDetail]=useState(null),[action,setAction]=useState(''),[reason,setReason]=useState('');
   const [archiveConfirmed,setArchiveConfirmed]=useState(false);
   const [resultNotice,setResultNotice]=useState(null);
+  const dismissResultNotice=useCallback(()=>setResultNotice(null),[]);
   const archivedIds=useRef(new Set());
   const [wooOrderId,setWooOrderId]=useState(''),[items,setItems]=useState([]),[busy,setBusy]=useState(false);
   const listInFlight=useRef(false),localInFlight=useRef(false),detailRequest=useRef(0);
@@ -102,9 +103,9 @@ export default function PaidSaleRecovery() {
         setDetail(null);setSelected(null);setAction('');setReason('');setArchiveConfirmed(false);
         try{
           await settleQueuedSale(localStorage,navigator.locks,id,{archived:true});
-          setResultNotice({type:'success',text:'Bestelling verwijderd uit Bestelherstel. De administratie blijft bewaard.'});
+          setResultNotice({type:'success',message:'Bestelling verwijderd uit Bestelherstel. De administratie blijft bewaard.'});
         }catch(e){
-          setResultNotice({type:'warning',text:'Bestelling op de server verwijderd. De lokale kopie wordt bij de volgende synchronisatie opgeruimd.'});
+          setResultNotice({type:'warning',message:'Bestelling op de server verwijderd. De lokale kopie wordt bij de volgende synchronisatie opgeruimd.'});
         }
         await refresh();
         return;
@@ -132,7 +133,7 @@ export default function PaidSaleRecovery() {
     </div>
     <div className="flex flex-wrap gap-3 text-sm"><span className="bg-gray-100 rounded px-3 py-2">{visible.length} in overzicht</span><span className="bg-red-100 text-red-800 rounded px-3 py-2">{reviews} ter controle</span><label className="flex gap-2 items-center"><input type="checkbox" checked={showComplete} disabled={showArchived||busy} onChange={e=>setShowComplete(e.target.checked)}/> Ook voltooide verkopen</label><label className="flex gap-2 items-center"><input type="checkbox" checked={showArchived} disabled={busy} onChange={e=>{setShowArchived(e.target.checked);setDetail(null);setSelected(null);setAction('');detailRequest.current++;}}/> Verwijderde verkopen tonen</label></div>
     {error&&<PosNotice type="error">{error}</PosNotice>}
-    {resultNotice&&<PosNotice type={resultNotice.type} onDismiss={()=>setResultNotice(null)}>{resultNotice.text}</PosNotice>}
+    <PosToast notice={resultNotice} onDismiss={dismissResultNotice} />
     <p className="text-xs text-gray-600">De server probeert tijdelijke fouten maximaal vijf keer, met oplopende wachttijden. Een onzekere uitkomst wordt direct geblokkeerd voor controle. Lokale verkopen zonder serververbinding zijn alleen zichtbaar op het oorspronkelijke apparaat.</p>
     {!visible.length&&<div className="border rounded p-5 text-gray-600">{showArchived?'Geen verwijderde verkopen gevonden.':'Geen openstaande betaalde bestellingen gevonden.'}</div>}
     <div className="space-y-2">{visible.map(s=><button type="button" key={s.clientOrderId} disabled={busy} onClick={()=>select(s)} className={'w-full text-left border rounded-lg p-3 '+(selected===s.clientOrderId?'border-black bg-gray-50':'bg-white')}>
