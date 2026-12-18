@@ -48,7 +48,8 @@ export default function TemporaryRecoveryPage() {
     return current;
   },[]);
 
-  const expire=useCallback(()=>{
+  const expire=useCallback(token=>{
+    if(token&&grantRef.current?.token!==token)return;
     const current=clearGrant();
     setGrant(null);setPassword('');setLoading(false);
     setError('De tijdelijke beheersessie is afgelopen. Meld opnieuw aan of ga terug naar de kassa.');
@@ -70,6 +71,7 @@ export default function TemporaryRecoveryPage() {
     const onLeave=()=>{
       const current=clearGrant();
       if(current)void revoke(current.token);
+      setGrant(null);setPassword('');setLoading(false);
     };
     const onPageShow=event=>{
       if(event.persisted){onLeave();setGrant(null);setPassword('');setLoading(false);}
@@ -84,7 +86,9 @@ export default function TemporaryRecoveryPage() {
     window.addEventListener('storage',onStorage);
     router.events.on('routeChangeStart',onLeave);
     return()=>{
-      active.current=false;onLeave();
+      active.current=false;
+      const current=clearGrant();
+      if(current)void revoke(current.token);
       window.removeEventListener('pagehide',onLeave);
       window.removeEventListener('pageshow',onPageShow);
       window.removeEventListener('storage',onStorage);
@@ -95,7 +99,7 @@ export default function TemporaryRecoveryPage() {
   useEffect(()=>{
     if(!grant)return;
     const remaining=Math.max(0,grant.expiresAt-Date.now());
-    const timer=setTimeout(expire,remaining);
+    const timer=setTimeout(()=>expire(grant.token),remaining);
     return()=>clearTimeout(timer);
   },[grant,expire]);
 
@@ -147,7 +151,7 @@ export default function TemporaryRecoveryPage() {
       {!checking&&!leaving&&!employee&&<PosNotice type="warning">Tijdelijke beheerlogin vereist een bereikbare POS-server en een geldige kassasessie. Keer terug naar de kassa; de bestelling blijft bewaard.</PosNotice>}
       {allowed?<section className="bg-white rounded-lg shadow-sm p-4 space-y-4">
         <PosNotice type="success" title="Beheerder aangemeld">{grant?grant.manager?.username:employee.username} — alleen Bestelherstel in deze tijdelijke pagina.{grant?' Geldig tot '+new Date(grant.expiresAt).toLocaleTimeString('nl-NL',{hour:'2-digit',minute:'2-digit'})+'.':''}</PosNotice>
-        <PaidSaleRecovery key={grant?.token||'existing-admin'} recoveryToken={grant?.token||null} onSessionExpired={expire} initialOrderId={orderId}/>
+        <PaidSaleRecovery key={grant?.expiresAt||'existing-admin'} recoveryToken={grant?.token||null} onSessionExpired={expire} initialOrderId={orderId}/>
       </section>:!checking&&!leaving&&employee&&<section className="bg-white border rounded-lg shadow-sm p-5 max-w-md mx-auto space-y-4">
         <h2 className="text-lg font-black">Manager / Technische Dienst aanmelden</h2>
         <p className="text-sm text-gray-700">Laat een bevoegde medewerker met zijn eigen POS-inloggegevens aanmelden. De tijdelijke toegang is maximaal 15 minuten geldig en geldt alleen voor Bestelherstel.</p>
