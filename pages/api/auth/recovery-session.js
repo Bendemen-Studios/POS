@@ -1,5 +1,5 @@
 import { requireSession } from '../../../lib/session';
-import { beginRecoverySession, endRecoverySession, getRecoveryActor } from '../../../lib/recovery-session';
+import { beginRecoverySession, endRecoverySession, getRecoveryActor, RECOVERY_ROLES } from '../../../lib/recovery-session';
 
 export default async function handler(req,res) {
   res.setHeader('Cache-Control','no-store, private');
@@ -12,6 +12,9 @@ export default async function handler(req,res) {
   try {
     const action=req.body?.action;
     const token=req.headers['x-bdm-recovery-session'];
+    if(action==='current') {
+      return res.status(200).json({success:true,employee:{id:employee.id,username:employee.username,canManage:RECOVERY_ROLES.includes(String(employee.role||'').toLowerCase())}});
+    }
     if(action==='login') {
       const session=await beginRecoverySession(req,employee,req.body);
       return res.status(200).json({success:true,...session});
