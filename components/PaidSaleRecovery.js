@@ -8,15 +8,25 @@ const payment={cash:'Contant',manual_pin:'Handmatige pin',sumup:'SumUp'};
 const stamp=n=>n?new Date(n).toLocaleString('nl-NL'):'—';
 const localSale=order=>({clientOrderId:saleKey(order),status:order._posQueueReview?'review':'local',attempts:order._posQueueAttempts||0,error:order._posQueueReview||'Nog niet bevestigd door de POS-server.',payload:order,storeId:order.storeId,createdAt:order.created_at,localOnly:true});
 
-async function request(url,options={}) {
+async function requestJson(url,options={}) {
   const res=await fetch(url,{cache:'no-store',...options});
   const data=await res.json().catch(()=>({}));
-  if(!res.ok||!data.success)throw new Error(data.error||'HTTP '+res.status);
+  if(!res.ok||!data.success)throw Object.assign(new Error(data.error||'HTTP '+res.status),{recoveryExpired:data.recoveryExpired===true});
   return data;
 }
-function post(url,body){return request(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});}
 
-export default function PaidSaleRecovery() {
+
+export default function PaidSaleRecovery({ recoveryToken = null, onSessionExpired, initialOrderId = null } = {}) {
+  const request=useCallback(async(url,options={})=>{
+    const scoped=recoveryToken&&/^\/api\/admin\/paid-sales(?:\?|$)/.test(url);
+    try {
+      return await requestJson(url,{...options,redirect:'error',headers:{...options.headers,...(scoped?{'X-BDM-Recovery-Session':recoveryToken}:{})}});
+    } catch(e) {
+      if(e.recoveryExpired&&scoped)onSessionExpired?.();
+      throw e;
+    }
+  },[recoveryToken,onSessionExpired]);
+  const post=useCallback((url,body)=>request(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}),[request]);
   const [sales,setSales]=useState([]),[local,setLocal]=useState([]),[showComplete,setShowComplete]=useState(false),[showArchived,setShowArchived]=useState(false);
   const [error,setError]=useState(''),[message,setMessage]=useState(''),[selected,setSelected]=useState(null);
   const [detail,setDetail]=useState(null),[action,setAction]=useState(''),[reason,setReason]=useState('');
@@ -26,6 +36,7 @@ export default function PaidSaleRecovery() {
   const archivedIds=useRef(new Set());
   const [wooOrderId,setWooOrderId]=useState(''),[items,setItems]=useState([]),[busy,setBusy]=useState(false);
   const listInFlight=useRef(false),localInFlight=useRef(false),detailRequest=useRef(0);
+  const initialSelection=useRef(null);
 
   const refresh=useCallback(async()=>{
     if(listInFlight.current)return;
@@ -39,7 +50,7 @@ export default function PaidSaleRecovery() {
       try {setLocal(readSaleQueue(localStorage).map(localSale));}catch(e){setError(e.message);}
       listInFlight.current=false;
     }
-  },[showComplete,showArchived]);
+  },[showComplete,showArchived,request]);
 
   const uploadLocal=useCallback(async()=>{
     if(localInFlight.current||navigator.onLine===false)return;
@@ -63,7 +74,7 @@ export default function PaidSaleRecovery() {
       if(navigator.locks?.request)await navigator.locks.request('bdmpos-sale-sync-v1',{ifAvailable:true},lock=>lock?run():undefined);
       else await run();
     }finally{localInFlight.current=false;}
-  },[refresh]);
+  },[refresh,post]);
 
   useEffect(()=>{
     refresh();uploadLocal();
@@ -72,7 +83,7 @@ export default function PaidSaleRecovery() {
     return()=>{clearInterval(timer);clearInterval(localTimer);window.removeEventListener('online',uploadLocal);};
   },[refresh,uploadLocal]);
 
-  const select=async sale=>{
+  const select=useCallback(async sale=>{
     const seq=++detailRequest.current;
     setSelected(sale.clientOrderId);setDetail(sale);setAction('');setReason('');setWooOrderId(sale.wooOrderId||'');setMessage('');setArchiveConfirmed(false);setResultNotice(null);
     setItems((sale.payload?.orderItems||[]).map(i=>({...i})));
@@ -82,7 +93,13 @@ export default function PaidSaleRecovery() {
       if(seq!==detailRequest.current)return;
       setDetail(data.sale);setItems((data.sale.payload?.orderItems||[]).map(i=>({...i})));
     }catch(e){if(seq===detailRequest.current)setMessage({type:'error',text:e.message});}
-  };
+  },[request]);
+
+  useEffect(()=>{
+    if(!initialOrderId||initialSelection.current===initialOrderId)return;
+    const sale=sales.find(s=>s.clientOrderId===initialOrderId)||local.find(s=>s.clientOrderId===initialOrderId);
+    if(sale){initialSelection.current=initialOrderId;select(sale);}
+  },[initialOrderId,sales,local,select]);
 
   const perform=async()=>{
     if(busy||!detail||!action||reason.trim().length<5||(action==='archive'&&!archiveConfirmed))return;
