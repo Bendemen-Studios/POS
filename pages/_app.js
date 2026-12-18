@@ -190,57 +190,44 @@ function registerNativePWA() {
   register();
 }
 
-function getOfflineQueueCount(value) {
-  try {
-    const parsed = JSON.parse(value || '[]');
-    return Array.isArray(parsed) ? parsed.length : 0;
-  } catch { return 0; }
-}
-
 function installOfflineAjaxBridge(notify) {
   if (typeof window === 'undefined' || window.__bendemenOfflineAjaxInstalled) return () => {};
   window.__bendemenOfflineAjaxInstalled = true;
   const notifyKeys = new Set(['pos_offline_orders']);
   const originalSetItem = Storage.prototype.setItem;
-  const originalGetItem = Storage.prototype.getItem;
   const originalRemoveItem = Storage.prototype.removeItem;
-  let refreshTimer = null;
+  let refreshTimer = null, successTimer = null, confirmedCount = 0;
 
-  const scheduleRefresh = (key, message = null) => {
+  const scheduleRefresh = key => {
     if (!notifyKeys.has(key)) return;
     clearTimeout(refreshTimer);
     refreshTimer = setTimeout(() => {
       window.dispatchEvent(new Event('pos:ajax-refresh'));
-      notify(message);
     }, 0);
   };
 
   Storage.prototype.setItem = function(key, value) {
-    if (notifyKeys.has(key)) {
-      const oldCount = getOfflineQueueCount(originalGetItem.call(this, key));
-      const newCount = getOfflineQueueCount(value);
-      const message = newCount < oldCount ? `✅ ${oldCount - newCount} bestelling(en) succesvol gesynchroniseerd!` : null;
-      originalSetItem.call(this, key, value);
-      scheduleRefresh(key, message);
-      return;
-    }
     originalSetItem.call(this, key, value);
+    scheduleRefresh(key);
   };
 
   Storage.prototype.removeItem = function(key) {
-    const oldCount = notifyKeys.has(key) ? getOfflineQueueCount(originalGetItem.call(this, key)) : 0;
     originalRemoveItem.call(this, key);
-    if (notifyKeys.has(key) && oldCount > 0) scheduleRefresh(key, `🗑️ ${oldCount} bestelling(en) uit de lokale wachtrij afgehandeld.`);
+    scheduleRefresh(key);
   };
 
-  const handleStorage = (event) => {
-    if (!event.key || !notifyKeys.has(event.key)) return;
-    const oldCount = getOfflineQueueCount(event.oldValue);
-    const newCount = getOfflineQueueCount(event.newValue);
-    const message = newCount < oldCount ? `✅ ${oldCount - newCount} bestelling(en) succesvol gesynchroniseerd!` : null;
-    scheduleRefresh(event.key, message);
+  // A shorter local queue is not proof of a WooCommerce success: a manager
+  // can also archive a recovery entry. Only the explicit verified ACK counts.
+  const handleConfirmed = () => {
+    confirmedCount++;
+    clearTimeout(successTimer);
+    successTimer = setTimeout(() => {
+      notify(`✅ ${confirmedCount} bestelling(en) succesvol gesynchroniseerd!`);
+      confirmedCount = 0;
+    }, 50);
   };
-
+  const handleStorage = event => scheduleRefresh(event.key);
+  window.addEventListener('pos:sale-confirmed', handleConfirmed);
   window.addEventListener('storage', handleStorage);
   let channel = null;
   if ('BroadcastChannel' in window) {
@@ -250,8 +237,10 @@ function installOfflineAjaxBridge(notify) {
 
   return () => {
     clearTimeout(refreshTimer);
+    clearTimeout(successTimer);
     Storage.prototype.setItem = originalSetItem;
     Storage.prototype.removeItem = originalRemoveItem;
+    window.removeEventListener('pos:sale-confirmed', handleConfirmed);
     window.removeEventListener('storage', handleStorage);
     if (channel) channel.close();
     window.__bendemenOfflineAjaxInstalled = false;
